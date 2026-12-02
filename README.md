@@ -4,6 +4,8 @@ Hệ thống ReAct Agent (xây dựng bằng **LangGraph** + **DeepSeek API**) �
 
 - Proposal: [Group1_B2_Proposal.pdf](Group1_B2_Proposal.pdf)
 - Kế hoạch triển khai & phân công: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
+- Thiết kế mạng & IP Plan: [docs/network_design.md](docs/network_design.md)
+- Data Contract (chuẩn 10 tool & schema): [docs/data_contract.md](docs/data_contract.md)
 
 ## Cấu trúc thư mục
 
@@ -34,6 +36,22 @@ pip install -r requirements.txt
 
 cp .env.example .env
 # Điền DEEPSEEK_API_KEY vào file .env
+```
+
+## Giải nén Dataset (117 incidents: 36 `dev` / 81 `test`)
+
+Bản đóng gói chính thức nằm tại `data/releases/b2_dataset_v1.zip` (~12.5 MB). Sau khi `git pull`, giải nén vào `data/` để sử dụng ngay ở chế độ Replay:
+
+```bash
+# Linux / macOS
+unzip -o data/releases/b2_dataset_v1.zip -d data/
+
+# Windows PowerShell
+Expand-Archive -Force data/releases/b2_dataset_v1.zip -DestinationPath data/
+
+# Kiểm tra toàn vẹn QA (kỳ vọng: 36 dev + 81 test, 0 lỗi)
+python -m datagen.qa data/dev
+python -m datagen.qa data/test
 ```
 
 ## Kiểm thử nhanh
