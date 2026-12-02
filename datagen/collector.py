@@ -146,19 +146,34 @@ def _collect_interfaces(lab: LabExecutor, device: str, ts: str) -> dict[str, Any
 def _collect_ospf_neighbors(lab: LabExecutor, device: str, ts: str) -> dict[str, Any]:
     res = lab.vtysh(device, "show ip ospf neighbor json", timeout=10)
     raw = json.loads(res.stdout) if res.stdout.strip().startswith("{") else {}
-    neighbors_map = raw.get("neighbors", {})
+    # FRR 10 may wrap under VRF ("default": {"neighbors": ...}) or top-level "neighbors"
+    if "neighbors" in raw:
+        neighbors_map = raw.get("neighbors", {})
+    elif "default" in raw and isinstance(raw["default"], dict):
+        neighbors_map = raw["default"].get("neighbors", {})
+    else:
+        neighbors_map = {}
+
     neighbors: list[dict[str, Any]] = []
     for nbr_id, entries in sorted(neighbors_map.items()):
         if not isinstance(entries, list):
             entries = [entries]
         for entry in entries:
+            priority = entry.get("nbrPriority")
+            if priority is None:
+                priority = entry.get("priority")
+            state = entry.get("nbrState") or entry.get("state") or entry.get("converged")
+            dead_ms = entry.get("routerDeadIntervalTimerDueMsec")
+            if dead_ms is None:
+                dead_ms = entry.get("deadTimeMsecs")
             neighbors.append(
                 {
                     "evidence_id": f"ospf_nbr:{device}:{nbr_id}",
                     "neighbor_id": nbr_id,
-                    "priority": entry.get("priority"),
-                    "state": entry.get("state") or entry.get("converged"),
-                    "dead_time_msec": entry.get("deadTimeMsecs"),
+                    "priority": priority,
+                    "state": state,
+                    "dead_time_msec": dead_ms,
+                    "dead_time": entry.get("deadTime"),
                     "address": entry.get("ifaceAddress"),
                     "interface": entry.get("ifaceName"),
                 }
@@ -180,6 +195,12 @@ def _collect_ospf_interface(lab: LabExecutor, device: str, ts: str) -> dict[str,
     for ifname, info in sorted(ifaces_map.items()):
         if ifname == "eth0":
             continue
+        hello_ms = info.get("timerMsecs")
+        if hello_ms is None and info.get("timerHelloSecs") is not None:
+            hello_ms = int(info["timerHelloSecs"]) * 1000
+        dead_ms = info.get("timerDeadMsecs")
+        if dead_ms is None and info.get("timerDeadSecs") is not None:
+            dead_ms = int(info["timerDeadSecs"]) * 1000
         interfaces.append(
             {
                 "evidence_id": f"ospf_if:{device}:{ifname}",
@@ -192,8 +213,8 @@ def _collect_ospf_interface(lab: LabExecutor, device: str, ts: str) -> dict[str,
                 "mtu_bytes": info.get("mtuBytes"),
                 "network_type": info.get("networkType"),
                 "state": info.get("state"),
-                "hello_interval_ms": info.get("timerMsecs"),
-                "dead_interval_ms": info.get("timerDeadMsecs"),
+                "hello_interval_ms": hello_ms,
+                "dead_interval_ms": dead_ms,
                 "passive": info.get("timerPassiveIface", False),
                 "nbr_count": info.get("nbrCount"),
                 "nbr_adjacent_count": info.get("nbrAdjacentCount"),

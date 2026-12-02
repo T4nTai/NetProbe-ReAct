@@ -518,14 +518,16 @@ class BgpTcpBlockedInjector(FaultInjector):
 
     def inject(self, lab: LabExecutor) -> dict[str, Any]:
         dev = self.spec.root_cause_node
-        lab.exec(dev, "iptables -I INPUT -p tcp --dport 179 -j DROP", check=True)
-        lab.exec(dev, "iptables -I INPUT -p tcp --sport 179 -j DROP", check=True)
+        chain = str(self.spec.params.get("chain", "INPUT")).upper()
+        target = str(self.spec.params.get("target", "DROP")).upper()
+        lab.exec(dev, f"iptables -I {chain} -p tcp --dport 179 -j {target}", check=True)
+        lab.exec(dev, f"iptables -I {chain} -p tcp --sport 179 -j {target}", check=True)
         return {
             "target_device": dev,
             "protocol": "tcp",
             "port": 179,
-            "chain": "INPUT",
-            "action": "DROP",
+            "chain": chain,
+            "action": target,
         }
 
     def wait_for_effect(self, lab: LabExecutor, timeout: int = 35) -> bool:
@@ -547,9 +549,10 @@ class BgpTcpBlockedInjector(FaultInjector):
         self, available_ids: set[str], real_log_ids_by_device: dict[str, list[str]]
     ) -> dict[str, Any]:
         dev = self.spec.root_cause_node
+        chain = str(self.spec.params.get("chain", "INPUT")).upper()
         peer_ip = BGP_PEER_INFO[dev]["peer_ip"]
         groups = [
-            [f"acl:{dev}:INPUT:1", f"acl:{dev}:INPUT:2"],
+            [f"acl:{dev}:{chain}:1", f"acl:{dev}:{chain}:2"],
             [f"bgp:{dev}:{peer_ip}", f"bgp:{dev}:summary"],
         ]
         supporting = (

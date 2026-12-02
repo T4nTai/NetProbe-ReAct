@@ -1,10 +1,9 @@
-"""CLI for generating synthetic network RCA incidents on the live Containerlab lab."""
+"""CLI for generating synthetic network RCA incidents on the live Containerlab lab (v2)."""
 
 from __future__ import annotations
 
 import argparse
 import json
-import random
 import shutil
 import sys
 import time
@@ -23,8 +22,8 @@ from datagen.injectors.base import ScenarioSpec
 from datagen.injectors.faults import make_injector
 from datagen.lab_exec import LabExecutor, LinkMonitorSession, utc_now_iso
 from datagen.noise_gen import build_noise_levels
-from datagen.qa import validate_incident
-from datagen.scenarios import build_full_catalog, get_smoke_scenarios
+from datagen.qa import validate_incident, validate_split_disjointness
+from datagen.scenarios import build_disjoint_dev_test_catalog, get_smoke_scenarios
 
 
 def _write_json(path: Path, data: Any) -> None:
@@ -84,12 +83,13 @@ def generate_one_incident(
         window_end_dt = datetime.now(timezone.utc) + timedelta(seconds=15)
         window_end = window_end_dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
-        # 4. Build N0 / N1 / N2 logs with consistent non-leaking evidence IDs
+        # 4. Build N0 / N1 / N2 logs with consistent, regex-resistant evidence IDs
         noise_levels, real_log_ids_by_device = build_noise_levels(
             raw_logs=raw_logs,
             window_start=window_start,
             window_end=window_end,
             seed=spec.variant_seed,
+            root_cause_node=spec.root_cause_node,
         )
 
         # 5. Build alert.json & label.json
@@ -145,7 +145,6 @@ def generate_one_incident(
                 _write_json(out_dir / "snapshots" / cat / f"{dev}.json", payload)
 
     finally:
-        # Ensure monitor is stopped and fault is cleanly reverted
         try:
             monitor.stop()
         except Exception:
@@ -175,38 +174,13 @@ def generate_one_incident(
     return errs
 
 
-def stratified_split(
-    scenarios: list[ScenarioSpec],
-    dev_ratio: float = 0.30,
-    seed: int = 42,
-) -> tuple[list[ScenarioSpec], list[ScenarioSpec]]:
-    """Split scenarios into dev (~30%) and test (~70%) stratified by fault_type."""
-    by_type: dict[str, list[ScenarioSpec]] = {}
-    for s in scenarios:
-        by_type.setdefault(s.fault_type, []).append(s)
-
-    rng = random.Random(seed)
-    dev_list: list[ScenarioSpec] = []
-    test_list: list[ScenarioSpec] = []
-
-    for ftype in sorted(by_type):
-        group = list(by_type[ftype])
-        rng.shuffle(group)
-        n_dev = max(1, round(len(group) * dev_ratio))
-        dev_list.extend(group[:n_dev])
-        test_list.extend(group[n_dev:])
-
-    return dev_list, test_list
-
-
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate B2 Network RCA dataset on Containerlab.")
+    parser = argparse.ArgumentParser(description="Generate B2 Network RCA dataset on Containerlab (v2).")
     mode_group = parser.add_mutually_exclusive_group(required=True)
     mode_group.add_argument("--smoke", action="store_true", help="Generate 9 smoke incidents (1 per fault type).")
-    mode_group.add_argument("--full", action="store_true", help="Generate full 117-incident dev/test dataset.")
+    mode_group.add_argument("--full", action="store_true", help="Generate full 117-incident disjoint dev/test dataset.")
     parser.add_argument("--out", type=Path, default=None, help="Override output root directory.")
     parser.add_argument("--resume", action="store_true", help="Skip incidents that already pass QA.")
-    parser.add_argument("--seed", type=int, default=42, help="Random seed for stratified dev/test split.")
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parent.parent
@@ -229,17 +203,18 @@ def main() -> int:
         print(f"\n=== SMOKE COMPLETE: {len(scenarios) - failures}/{len(scenarios)} passed ({out_root}) ===")
         return 0 if failures == 0 else 1
 
-    # Full dataset generation (30% dev / 70% test)
+    # Full dataset generation (36 disjoint dev / 81 disjoint test)
     data_root = args.out or (repo_root / "data")
-    dev_specs, test_specs = stratified_split(build_full_catalog(), dev_ratio=0.30, seed=args.seed)
-    print(f"Full dataset plan: {len(dev_specs)} dev + {len(test_specs)} test = {len(dev_specs) + len(test_specs)} incidents")
+    dev_specs, test_specs = build_disjoint_dev_test_catalog()
+    print(f"Full dataset plan (disjoint v2): {len(dev_specs)} dev + {len(test_specs)} test = {len(dev_specs) + len(test_specs)} incidents")
 
     inc_counter = 0
     failures = 0
     for split_name, specs in (("dev", dev_specs), ("test", test_specs)):
         split_dir = data_root / split_name
         split_dir.mkdir(parents=True, exist_ok=True)
-        index_entries: list[dict[str, Any]] = []
+        incident_ids: list[str] = []
+        eval_entries: list[dict[str, Any]] = []
 
         for spec in specs:
             inc_counter += 1
@@ -252,26 +227,48 @@ def main() -> int:
                 if errs:
                     failures += 1
 
-            index_entries.append(
+            incident_ids.append(inc_id)
+            eval_entries.append(
                 {
                     "incident_id": inc_id,
                     "scenario_key": spec.scenario_key,
                     "fault_type": spec.fault_type,
                     "root_cause_node": spec.root_cause_node,
+                    "root_cause_interface": spec.root_cause_interface,
                     "location_type": spec.location_type,
                     "observability": spec.observability,
                     "difficulty": spec.difficulty,
+                    "region": spec.region,
                 }
             )
 
+        # Agent-safe index.json: ONLY incident IDs (zero label leakage)
         _write_json(
             split_dir / "index.json",
             {
                 "split": split_name,
-                "count": len(index_entries),
-                "incidents": index_entries,
+                "count": len(incident_ids),
+                "incident_ids": incident_ids,
             },
         )
+        # Evaluator-only metadata index (FORBIDDEN for agent/baselines)
+        _write_json(
+            split_dir / "labels_index.json",
+            {
+                "split": split_name,
+                "count": len(eval_entries),
+                "incidents": eval_entries,
+            },
+        )
+
+    disjoint_errs = validate_split_disjointness(data_root / "dev", data_root / "test")
+    if disjoint_errs:
+        print("\n[FAIL] Dev/Test disjointness violations:")
+        for e in disjoint_errs:
+            print(f"  - {e}")
+        failures += len(disjoint_errs)
+    else:
+        print("\n[PASS] Dev/Test split verified 100% config-disjoint (0 overlapping scenarios).")
 
     print(f"\n=== FULL DATASET COMPLETE: {inc_counter - failures}/{inc_counter} passed ===")
     return 0 if failures == 0 else 1

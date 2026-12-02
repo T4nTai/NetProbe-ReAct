@@ -18,6 +18,10 @@ topology:
         net.ipv4.conf.default.rp_filter: 0
       exec:
         - sh -c "for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 > $f; done"
+        - ip link set eth1 mtu 1500
+        - ip link set eth2 mtu 1500
+        - ip link set eth3 mtu 1500
+        - ip link set eth4 mtu 1500
 
     r2:
       image: b2-frr:latest
@@ -31,6 +35,8 @@ topology:
         net.ipv4.conf.default.rp_filter: 0
       exec:
         - sh -c "for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 > $f; done"
+        - ip link set eth1 mtu 1500
+        - ip link set eth2 mtu 1500
 
     r3:
       image: b2-frr:latest
@@ -44,6 +50,7 @@ topology:
         net.ipv4.conf.default.rp_filter: 0
       exec:
         - sh -c "for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 > $f; done"
+        - ip link set eth1 mtu 1500
 
     r4:
       image: b2-frr:latest
@@ -57,6 +64,9 @@ topology:
         net.ipv4.conf.default.rp_filter: 0
       exec:
         - sh -c "for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 > $f; done"
+        - ip link set eth1 mtu 1500
+        - ip link set eth2 mtu 1500
+        - ip link set eth3 mtu 1500
 
     r5:
       image: b2-frr:latest
@@ -70,6 +80,9 @@ topology:
         net.ipv4.conf.default.rp_filter: 0
       exec:
         - sh -c "for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 > $f; done"
+        - ip link set eth1 mtu 1500
+        - ip link set eth2 mtu 1500
+        - ip link set eth3 mtu 1500
 
     isp:
       image: b2-frr:latest
@@ -83,6 +96,8 @@ topology:
         net.ipv4.conf.default.rp_filter: 0
       exec:
         - sh -c "for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 > $f; done"
+        - ip link set eth1 mtu 1500
+        - ip link set eth2 mtu 1500
 
     # --- 1 Linux Bridge Switch ---
     sw1:
@@ -90,7 +105,11 @@ topology:
       exec:
         - ip link add br0 type bridge
         - ip link set br0 type bridge stp_state 0
+        - ip link set br0 mtu 1500
         - ip link set br0 up
+        - ip link set eth1 mtu 1500
+        - ip link set eth2 mtu 1500
+        - ip link set eth3 mtu 1500
         - ip link set eth1 master br0
         - ip link set eth2 master br0
         - ip link set eth3 master br0
@@ -102,6 +121,7 @@ topology:
     h1:
       image: b2-node:latest
       exec:
+        - ip link set eth1 mtu 1500
         - ip addr add 10.1.2.10/24 dev eth1
         - ip link set eth1 up
         - ip route replace default via 10.1.2.1 dev eth1
@@ -109,6 +129,7 @@ topology:
     h2:
       image: b2-node:latest
       exec:
+        - ip link set eth1 mtu 1500
         - ip addr add 10.1.4.10/24 dev eth1
         - ip link set eth1 up
         - ip route replace default via 10.1.4.1 dev eth1
@@ -116,6 +137,7 @@ topology:
     h3:
       image: b2-node:latest
       exec:
+        - ip link set eth1 mtu 1500
         - ip addr add 10.1.5.10/24 dev eth1
         - ip link set eth1 up
         - ip route replace default via 10.1.5.1 dev eth1
@@ -123,6 +145,7 @@ topology:
     h4:
       image: b2-node:latest
       exec:
+        - ip link set eth1 mtu 1500
         - ip addr add 203.0.113.10/24 dev eth1
         - ip link set eth1 up
         - ip route replace default via 203.0.113.1 dev eth1
@@ -130,19 +153,30 @@ topology:
   links:
     # Region 1: SW1 single-path segment (R1, R2, R3)
     - endpoints: ["r1:eth1", "sw1:eth1"]
+      mtu: 1500
     - endpoints: ["r2:eth1", "sw1:eth2"]
+      mtu: 1500
     - endpoints: ["r3:eth1", "sw1:eth3"]
+      mtu: 1500
 
     # Region 2: R1-R4-R5 redundant triangle
     - endpoints: ["r1:eth2", "r4:eth1"]
+      mtu: 1500
     - endpoints: ["r1:eth3", "r5:eth1"]
+      mtu: 1500
     - endpoints: ["r4:eth2", "r5:eth2"]
+      mtu: 1500
 
     # External eBGP link (R1 <-> ISP)
     - endpoints: ["r1:eth4", "isp:eth1"]
+      mtu: 1500
 
     # Host access links
     - endpoints: ["r2:eth2", "h1:eth1"]
+      mtu: 1500
     - endpoints: ["r4:eth3", "h2:eth1"]
+      mtu: 1500
     - endpoints: ["r5:eth3", "h3:eth1"]
+      mtu: 1500
     - endpoints: ["isp:eth2", "h4:eth1"]
+      mtu: 1500

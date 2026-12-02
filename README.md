@@ -38,20 +38,21 @@ cp .env.example .env
 # Điền DEEPSEEK_API_KEY vào file .env
 ```
 
-## Giải nén Dataset (117 incidents: 36 `dev` / 81 `test`)
+## Giải nén Dataset v2 (117 incidents: 36 `dev` / 81 `test`, 100% config-disjoint)
 
-Bản đóng gói chính thức nằm tại `data/releases/b2_dataset_v1.zip` (~12.5 MB). Sau khi `git pull`, giải nén vào `data/` để sử dụng ngay ở chế độ Replay:
+Bản đóng gói chính thức nằm tại `data/releases/b2_dataset_v2.zip`. Sau khi `git pull`, giải nén vào `data/` để sử dụng ngay ở chế độ Replay:
 
 ```bash
 # Linux / macOS
-unzip -o data/releases/b2_dataset_v1.zip -d data/
+unzip -o data/releases/b2_dataset_v2.zip -d data/
 
 # Windows PowerShell
-Expand-Archive -Force data/releases/b2_dataset_v1.zip -DestinationPath data/
+Expand-Archive -Force data/releases/b2_dataset_v2.zip -DestinationPath data/
 
-# Kiểm tra toàn vẹn QA (kỳ vọng: 36 dev + 81 test, 0 lỗi)
+# Kiểm tra toàn vẹn QA v2 (kỳ vọng: 36 dev + 81 test, 0 lỗi, 0 overlap)
 python -m datagen.qa data/dev
 python -m datagen.qa data/test
+python -m datagen.qa --check-disjoint data
 ```
 
 ## Kiểm thử nhanh

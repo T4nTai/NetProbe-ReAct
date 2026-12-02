@@ -78,13 +78,41 @@ class FakeLabExecutor:
         if cmd == "show ip ospf neighbor json":
             return CmdResult(
                 0,
-                json.dumps({"neighbors": {"10.255.0.2": [{"state": "Full/DROther", "ifaceName": "eth1"}]}}),
+                json.dumps(
+                    {
+                        "neighbors": {
+                            "10.255.0.2": [
+                                {
+                                    "nbrPriority": 10,
+                                    "nbrState": "Full/DROther",
+                                    "deadTime": "36.100s",
+                                    "routerDeadIntervalTimerDueMsec": 36100,
+                                    "ifaceAddress": "10.0.123.2",
+                                    "ifaceName": "eth1:10.0.123.1",
+                                }
+                            ]
+                        }
+                    }
+                ),
                 "",
             )
         if cmd == "show ip ospf interface json":
             return CmdResult(
                 0,
-                json.dumps({"interfaces": {"eth2": {"area": "0.0.0.0", "cost": 200, "mtuBytes": 1500, "timerMsecs": 10000, "timerDeadMsecs": 40000}}}),
+                json.dumps(
+                    {
+                        "interfaces": {
+                            "eth2": {
+                                "ifUp": True,
+                                "area": "0.0.0.0",
+                                "cost": 200,
+                                "mtuBytes": 1500,
+                                "timerMsecs": 10000,
+                                "timerDeadSecs": 40,
+                            }
+                        }
+                    }
+                ),
                 "",
             )
         if cmd == "show bgp summary json":

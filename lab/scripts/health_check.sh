@@ -11,7 +11,7 @@ fi
 NODES=(r1 r2 r3 r4 r5 isp sw1 h1 h2 h3 h4)
 ROUTERS=(r1 r2 r3 r4 r5 isp)
 
-echo "=== [1/5] Checking running containers ==="
+echo "=== [1/6] Checking running containers ==="
 for n in "${NODES[@]}"; do
     state="$(docker inspect -f '{{.State.Running}}' "${PREFIX}-${n}" 2>/dev/null || echo "missing")"
     if [[ "$state" != "true" ]]; then
@@ -35,7 +35,7 @@ check_convergence() {
 }
 
 if [[ "$WAIT_SECS" -gt 0 ]]; then
-    echo "=== [2/5] Waiting up to ${WAIT_SECS}s for OSPF + eBGP convergence ==="
+    echo "=== [2/6] Waiting up to ${WAIT_SECS}s for OSPF + eBGP convergence ==="
     deadline=$((SECONDS + WAIT_SECS))
     until check_convergence; do
         if [[ $SECONDS -ge $deadline ]]; then
@@ -48,7 +48,7 @@ if [[ "$WAIT_SECS" -gt 0 ]]; then
     done
     echo "[OK] OSPF & eBGP converged."
 else
-    echo "=== [2/5] Verifying OSPF & eBGP convergence ==="
+    echo "=== [2/6] Verifying OSPF & eBGP convergence ==="
     if ! check_convergence; then
         echo "[FAIL] OSPF/BGP not converged!"
         exit 1
@@ -56,7 +56,7 @@ else
     echo "[OK] OSPF & eBGP converged."
 fi
 
-echo "=== [3/5] Checking OSPF neighbor counts & BGP summary ==="
+echo "=== [3/6] Checking OSPF neighbor counts & BGP summary ==="
 declare -A EXPECTED_OSPF=( [r1]=4 [r2]=2 [r3]=2 [r4]=2 [r5]=2 )
 for r in r1 r2 r3 r4 r5; do
     cnt="$(docker exec "${PREFIX}-${r}" vtysh -c "show ip ospf neighbor" | grep -c "Full/" || true)"
@@ -78,7 +78,7 @@ for r in r1 isp; do
     echo "  - ${r}: eBGP Established"
 done
 
-echo "=== [4/5] Checking full-mesh host ping (12 pairs) ==="
+echo "=== [4/6] Checking full-mesh host ping (12 pairs) ==="
 declare -A HOST_IP=( [h1]=10.1.2.10 [h2]=10.1.4.10 [h3]=10.1.5.10 [h4]=203.0.113.10 )
 for src in h1 h2 h3 h4; do
     for dst in h1 h2 h3 h4; do
@@ -91,7 +91,18 @@ for src in h1 h2 h3 h4; do
     echo "  - ${src} -> all other hosts: OK"
 done
 
-echo "=== [5/5] Checking telemetry commands (vtysh JSON, ip -s -j link, iptables, frr.log) ==="
+echo "=== [5/6] Verifying baseline MTU=1500 on all data interfaces ==="
+for n in "${NODES[@]}"; do
+    bad_mtu="$(docker exec "${PREFIX}-${n}" sh -c "ip -o link show | grep -E 'eth[1-9]' | grep -v 'mtu 1500' || true")"
+    if [[ -n "$bad_mtu" ]]; then
+        echo "[FAIL] ${n} has non-1500 data interface MTU:"
+        echo "$bad_mtu"
+        exit 1
+    fi
+done
+echo "[OK] All data interfaces across ${#NODES[@]} nodes have MTU=1500."
+
+echo "=== [6/6] Checking telemetry commands (vtysh JSON, ip -s -j link, iptables, frr.log) ==="
 docker exec "${PREFIX}-r1" vtysh -c "show ip ospf neighbor json" >/dev/null
 docker exec "${PREFIX}-r1" vtysh -c "show ip ospf interface json" >/dev/null
 docker exec "${PREFIX}-r1" vtysh -c "show bgp summary json" >/dev/null

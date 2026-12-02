@@ -1,4 +1,4 @@
-"""Scenario catalog covering all 9 fault types for smoke tests and full dataset generation."""
+"""Scenario catalog with strictly disjoint dev (36) and test (81) configurations across all 9 fault types."""
 
 from __future__ import annotations
 
@@ -89,7 +89,7 @@ def get_smoke_scenarios() -> list[ScenarioSpec]:
             observability="logged",
             difficulty="hard",
             region="ebgp_r1_isp",
-            params={},
+            params={"chain": "INPUT", "target": "DROP"},
             variant_seed=107,
         ),
         ScenarioSpec(
@@ -125,15 +125,28 @@ def get_smoke_scenarios() -> list[ScenarioSpec]:
     ]
 
 
-def build_full_catalog() -> list[ScenarioSpec]:
-    """Build 117 balanced scenarios (13 per fault type x 9 fault types) matching ~111+ in Proposal."""
-    scenarios: list[ScenarioSpec] = []
-    seed = 1000
+def build_disjoint_dev_test_catalog() -> tuple[list[ScenarioSpec], list[ScenarioSpec]]:
+    """Build 36 dev (30.8%) and 81 test (69.2%) scenarios with ZERO config overlap between splits.
 
-    def add(spec: ScenarioSpec) -> None:
+    Disjointness guarantees per fault type:
+    - link_down_local:       disjoint (device, interface) pairs
+    - link_down_remote:      dev uses sw1:{eth1, eth3}; test uses sw1:{eth2}
+    - ospf_cost_misconfig:   disjoint (device, interface) pairs
+    - ospf_mtu_mismatch:     disjoint (device, interface) pairs
+    - ospf_timer_mismatch:   disjoint (device, interface) pairs
+    - bgp_neighbor_misconfig: dev uses isp; test uses r1
+    - bgp_tcp_blocked:       dev uses isp; test uses r1
+    - acl_block_traffic:     dev uses {r2, r5}; test uses {r1, r4, isp}
+    - no_fault:              dev uses templates 0..3; test uses templates 4..12
+    """
+    dev: list[ScenarioSpec] = []
+    test: list[ScenarioSpec] = []
+    seed = 2000
+
+    def add(target: list[ScenarioSpec], spec: ScenarioSpec) -> None:
         nonlocal seed
         seed += 1
-        scenarios.append(
+        target.append(
             ScenarioSpec(
                 scenario_key=spec.scenario_key,
                 fault_type=spec.fault_type,
@@ -148,262 +161,185 @@ def build_full_catalog() -> list[ScenarioSpec]:
             )
         )
 
-    # 1. link_down_local (13 scenarios)
-    local_links = [
+    # 1. link_down_local — 4 dev / 9 test on 13 completely distinct router interfaces
+    local_dev = [
         ("r2", "eth2", "h1", "eth1", "easy", "sw1_segment"),
-        ("r4", "eth3", "h2", "eth1", "easy", "triangle_r1_r4_r5"),
         ("r5", "eth3", "h3", "eth1", "easy", "triangle_r1_r4_r5"),
+        ("r1", "eth3", "r5", "eth1", "medium", "triangle_r1_r4_r5"),
+        ("isp", "eth1", "r1", "eth4", "medium", "ebgp_r1_isp"),
+    ]
+    local_test = [
+        ("r4", "eth3", "h2", "eth1", "easy", "triangle_r1_r4_r5"),
         ("isp", "eth2", "h4", "eth1", "easy", "ebgp_r1_isp"),
         ("r1", "eth2", "r4", "eth1", "medium", "triangle_r1_r4_r5"),
         ("r4", "eth1", "r1", "eth2", "medium", "triangle_r1_r4_r5"),
-        ("r1", "eth3", "r5", "eth1", "medium", "triangle_r1_r4_r5"),
         ("r5", "eth1", "r1", "eth3", "medium", "triangle_r1_r4_r5"),
         ("r4", "eth2", "r5", "eth2", "medium", "triangle_r1_r4_r5"),
         ("r5", "eth2", "r4", "eth2", "medium", "triangle_r1_r4_r5"),
         ("r1", "eth4", "isp", "eth1", "medium", "ebgp_r1_isp"),
-        ("isp", "eth1", "r1", "eth4", "medium", "ebgp_r1_isp"),
         ("r2", "eth1", "sw1", "eth2", "hard", "sw1_segment"),
     ]
-    for idx, (dev, iface, pnode, piface, diff, reg) in enumerate(local_links):
-        add(
-            ScenarioSpec(
-                scenario_key=f"link_down_local_{idx:02d}_{dev}_{iface}",
-                fault_type="link_down_local",
-                root_cause_node=dev,
-                root_cause_interface=iface,
-                location_type="local",
-                observability="logged",
-                difficulty=diff,
-                region=reg,
-                params={"peer_node": pnode, "peer_iface": piface},
-            )
-        )
+    for idx, (dev_n, iface, pnode, piface, diff, reg) in enumerate(local_dev):
+        add(dev, ScenarioSpec(f"dev_ldl_{idx:02d}_{dev_n}_{iface}", "link_down_local", dev_n, iface, "local", "logged", diff, reg, {"peer_node": pnode, "peer_iface": piface}))
+    for idx, (dev_n, iface, pnode, piface, diff, reg) in enumerate(local_test):
+        add(test, ScenarioSpec(f"test_ldl_{idx:02d}_{dev_n}_{iface}", "link_down_local", dev_n, iface, "local", "logged", diff, reg, {"peer_node": pnode, "peer_iface": piface}))
 
-    # 2. link_down_remote (13 scenarios on sw1 ports eth1, eth2, eth3)
-    sw1_ports = [
-        ("eth2", "hard"),
-        ("eth1", "hard"),
-        ("eth3", "hard"),
-        ("eth2", "hard"),
-        ("eth1", "hard"),
-        ("eth2", "hard"),
-        ("eth3", "hard"),
-        ("eth1", "hard"),
-        ("eth2", "hard"),
-        ("eth1", "hard"),
-        ("eth2", "hard"),
-        ("eth3", "hard"),
-        ("eth1", "hard"),
-    ]
-    for idx, (iface, diff) in enumerate(sw1_ports):
-        add(
-            ScenarioSpec(
-                scenario_key=f"link_down_remote_{idx:02d}_sw1_{iface}",
-                fault_type="link_down_remote",
-                root_cause_node="sw1",
-                root_cause_interface=iface,
-                location_type="remote",
-                observability="logged",
-                difficulty=diff,
-                region="sw1_segment",
-                params={"alert_variant": idx % 3},
-            )
-        )
+    # 2. link_down_remote — dev: sw1:{eth1, eth3} (4) | test: sw1:{eth2} (9)
+    for idx, iface in enumerate(["eth1", "eth3", "eth1", "eth3"]):
+        add(dev, ScenarioSpec(f"dev_ldr_{idx:02d}_sw1_{iface}", "link_down_remote", "sw1", iface, "remote", "logged", "hard", "sw1_segment", {"variant": idx}))
+    for idx in range(9):
+        add(test, ScenarioSpec(f"test_ldr_{idx:02d}_sw1_eth2", "link_down_remote", "sw1", "eth2", "remote", "logged", "hard", "sw1_segment", {"variant": idx}))
 
-    # 3. ospf_cost_misconfig (13 scenarios on triangle links)
-    cost_cases = [
-        ("r1", "eth2", 100, "h1", "h2", "medium"),
-        ("r1", "eth2", 500, "h1", "h2", "medium"),
-        ("r4", "eth1", 200, "h2", "h1", "hard"),
-        ("r4", "eth1", 300, "h2", "h4", "hard"),
+    # 3. ospf_cost_misconfig — dev: {r1:eth3, r5:eth2} (4) | test: {r1:eth2, r4:eth1, r5:eth1, r4:eth2} (9)
+    cost_dev = [
         ("r1", "eth3", 100, "h1", "h3", "medium"),
         ("r1", "eth3", 400, "h1", "h3", "medium"),
+        ("r5", "eth2", 150, "h3", "h2", "medium"),
+        ("r5", "eth2", 450, "h3", "h2", "medium"),
+    ]
+    cost_test = [
+        ("r1", "eth2", 100, "h1", "h2", "medium"),
+        ("r1", "eth2", 250, "h1", "h2", "hard"),
+        ("r1", "eth2", 500, "h1", "h2", "medium"),
+        ("r4", "eth1", 150, "h2", "h1", "hard"),
+        ("r4", "eth1", 300, "h2", "h4", "hard"),
         ("r5", "eth1", 200, "h3", "h1", "hard"),
         ("r5", "eth1", 500, "h3", "h4", "hard"),
         ("r4", "eth2", 150, "h2", "h3", "medium"),
         ("r4", "eth2", 350, "h2", "h3", "medium"),
-        ("r5", "eth2", 150, "h3", "h2", "medium"),
-        ("r5", "eth2", 450, "h3", "h2", "medium"),
-        ("r1", "eth2", 250, "h1", "h2", "hard"),
     ]
-    for idx, (dev, iface, cost, psrc, pdst, diff) in enumerate(cost_cases):
-        add(
-            ScenarioSpec(
-                scenario_key=f"ospf_cost_{idx:02d}_{dev}_{iface}_c{cost}",
-                fault_type="ospf_cost_misconfig",
-                root_cause_node=dev,
-                root_cause_interface=iface,
-                location_type="local",
-                observability="silent",
-                difficulty=diff,
-                region="triangle_r1_r4_r5",
-                params={"bad_cost": cost, "probe_src": psrc, "probe_dst": pdst},
-            )
-        )
+    for idx, (dev_n, iface, cost, psrc, pdst, diff) in enumerate(cost_dev):
+        add(dev, ScenarioSpec(f"dev_cost_{idx:02d}_{dev_n}_{iface}_c{cost}", "ospf_cost_misconfig", dev_n, iface, "local", "silent", diff, "triangle_r1_r4_r5", {"bad_cost": cost, "probe_src": psrc, "probe_dst": pdst}))
+    for idx, (dev_n, iface, cost, psrc, pdst, diff) in enumerate(cost_test):
+        add(test, ScenarioSpec(f"test_cost_{idx:02d}_{dev_n}_{iface}_c{cost}", "ospf_cost_misconfig", dev_n, iface, "local", "silent", diff, "triangle_r1_r4_r5", {"bad_cost": cost, "probe_src": psrc, "probe_dst": pdst}))
 
-    # 4. ospf_mtu_mismatch (13 scenarios)
-    mtu_cases = [
-        ("r1", "eth2", 1400, "medium", "triangle_r1_r4_r5"),
-        ("r4", "eth1", 1420, "medium", "triangle_r1_r4_r5"),
+    # 4. ospf_mtu_mismatch — dev: {r1:eth3, r4:eth2, r3:eth1, r5:eth1} (4) | test: {r1:eth2, r4:eth1, r5:eth2, r2:eth1, r1:eth1} (9)
+    mtu_dev = [
         ("r1", "eth3", 1380, "medium", "triangle_r1_r4_r5"),
-        ("r5", "eth1", 1400, "medium", "triangle_r1_r4_r5"),
         ("r4", "eth2", 1450, "medium", "triangle_r1_r4_r5"),
-        ("r5", "eth2", 1400, "medium", "triangle_r1_r4_r5"),
-        ("r2", "eth1", 1400, "hard", "sw1_segment"),
-        ("r2", "eth1", 1380, "hard", "sw1_segment"),
         ("r3", "eth1", 1420, "hard", "sw1_segment"),
-        ("r1", "eth1", 1400, "hard", "sw1_segment"),
-        ("r4", "eth1", 1360, "medium", "triangle_r1_r4_r5"),
-        ("r5", "eth2", 1440, "medium", "triangle_r1_r4_r5"),
-        ("r1", "eth2", 1390, "medium", "triangle_r1_r4_r5"),
+        ("r5", "eth1", 1400, "medium", "triangle_r1_r4_r5"),
     ]
-    for idx, (dev, iface, mtu, diff, reg) in enumerate(mtu_cases):
-        add(
-            ScenarioSpec(
-                scenario_key=f"ospf_mtu_{idx:02d}_{dev}_{iface}_m{mtu}",
-                fault_type="ospf_mtu_mismatch",
-                root_cause_node=dev,
-                root_cause_interface=iface,
-                location_type="local",
-                observability="logged",
-                difficulty=diff,
-                region=reg,
-                params={"bad_mtu": mtu},
-            )
-        )
+    mtu_test = [
+        ("r1", "eth2", 1390, "medium", "triangle_r1_r4_r5"),
+        ("r1", "eth2", 1440, "medium", "triangle_r1_r4_r5"),
+        ("r4", "eth1", 1360, "medium", "triangle_r1_r4_r5"),
+        ("r4", "eth1", 1420, "medium", "triangle_r1_r4_r5"),
+        ("r5", "eth2", 1400, "medium", "triangle_r1_r4_r5"),
+        ("r5", "eth2", 1460, "medium", "triangle_r1_r4_r5"),
+        ("r2", "eth1", 1380, "hard", "sw1_segment"),
+        ("r2", "eth1", 1420, "hard", "sw1_segment"),
+        ("r1", "eth1", 1400, "hard", "sw1_segment"),
+    ]
+    for idx, (dev_n, iface, mtu, diff, reg) in enumerate(mtu_dev):
+        add(dev, ScenarioSpec(f"dev_mtu_{idx:02d}_{dev_n}_{iface}_m{mtu}", "ospf_mtu_mismatch", dev_n, iface, "local", "logged", diff, reg, {"bad_mtu": mtu}))
+    for idx, (dev_n, iface, mtu, diff, reg) in enumerate(mtu_test):
+        add(test, ScenarioSpec(f"test_mtu_{idx:02d}_{dev_n}_{iface}_m{mtu}", "ospf_mtu_mismatch", dev_n, iface, "local", "logged", diff, reg, {"bad_mtu": mtu}))
 
-    # 5. ospf_timer_mismatch (13 scenarios)
-    timer_cases = [
+    # 5. ospf_timer_mismatch — dev: {r1:eth3, r4:eth2, r3:eth1, r5:eth1} (4) | test: {r1:eth2, r4:eth1, r5:eth2, r2:eth1, r1:eth1} (9)
+    timer_dev = [
+        ("r1", "eth3", 3, 12, "medium", "triangle_r1_r4_r5"),
+        ("r4", "eth2", 15, 60, "medium", "triangle_r1_r4_r5"),
+        ("r3", "eth1", 5, 20, "hard", "sw1_segment"),
+        ("r5", "eth1", 20, 80, "medium", "triangle_r1_r4_r5"),
+    ]
+    timer_test = [
+        ("r1", "eth2", 3, 12, "medium", "triangle_r1_r4_r5"),
         ("r1", "eth2", 5, 20, "medium", "triangle_r1_r4_r5"),
         ("r4", "eth1", 5, 20, "medium", "triangle_r1_r4_r5"),
-        ("r1", "eth3", 3, 12, "medium", "triangle_r1_r4_r5"),
-        ("r5", "eth1", 5, 20, "medium", "triangle_r1_r4_r5"),
-        ("r4", "eth2", 3, 12, "medium", "triangle_r1_r4_r5"),
+        ("r4", "eth1", 15, 60, "medium", "triangle_r1_r4_r5"),
+        ("r5", "eth2", 3, 12, "medium", "triangle_r1_r4_r5"),
         ("r5", "eth2", 5, 20, "medium", "triangle_r1_r4_r5"),
-        ("r2", "eth1", 5, 20, "hard", "sw1_segment"),
         ("r2", "eth1", 3, 12, "hard", "sw1_segment"),
-        ("r3", "eth1", 5, 20, "hard", "sw1_segment"),
+        ("r2", "eth1", 5, 20, "hard", "sw1_segment"),
         ("r1", "eth1", 5, 20, "hard", "sw1_segment"),
-        ("r4", "eth2", 15, 60, "medium", "triangle_r1_r4_r5"),
-        ("r5", "eth1", 20, 80, "medium", "triangle_r1_r4_r5"),
-        ("r1", "eth2", 3, 12, "medium", "triangle_r1_r4_r5"),
     ]
-    for idx, (dev, iface, h_int, d_int, diff, reg) in enumerate(timer_cases):
-        add(
-            ScenarioSpec(
-                scenario_key=f"ospf_timer_{idx:02d}_{dev}_{iface}_h{h_int}",
-                fault_type="ospf_timer_mismatch",
-                root_cause_node=dev,
-                root_cause_interface=iface,
-                location_type="local",
-                observability="logged",
-                difficulty=diff,
-                region=reg,
-                params={"bad_hello": h_int, "bad_dead": d_int},
-            )
-        )
+    for idx, (dev_n, iface, h_int, d_int, diff, reg) in enumerate(timer_dev):
+        add(dev, ScenarioSpec(f"dev_timer_{idx:02d}_{dev_n}_{iface}_h{h_int}", "ospf_timer_mismatch", dev_n, iface, "local", "logged", diff, reg, {"bad_hello": h_int, "bad_dead": d_int}))
+    for idx, (dev_n, iface, h_int, d_int, diff, reg) in enumerate(timer_test):
+        add(test, ScenarioSpec(f"test_timer_{idx:02d}_{dev_n}_{iface}_h{h_int}", "ospf_timer_mismatch", dev_n, iface, "local", "logged", diff, reg, {"bad_hello": h_int, "bad_dead": d_int}))
 
-    # 6. bgp_neighbor_misconfig (13 scenarios)
-    bgp_cases = [
-        ("r1", "eth4", "wrong_as", 65200, "easy"),
-        ("r1", "eth4", "wrong_as", 65101, "easy"),
-        ("r1", "eth4", "wrong_as", 65002, "easy"),
-        ("r1", "eth4", "wrong_as", 65999, "easy"),
-        ("r1", "eth4", "neighbor_shutdown", 0, "easy"),
-        ("r1", "eth4", "neighbor_shutdown", 0, "medium"),
+    # 6. bgp_neighbor_misconfig — dev: isp (4) | test: r1 (9)
+    bgp_dev = [
         ("isp", "eth1", "wrong_as", 65099, "medium"),
-        ("isp", "eth1", "wrong_as", 65000, "medium"),
         ("isp", "eth1", "wrong_as", 65111, "medium"),
         ("isp", "eth1", "wrong_as", 65500, "medium"),
         ("isp", "eth1", "neighbor_shutdown", 0, "medium"),
-        ("isp", "eth1", "neighbor_shutdown", 0, "medium"),
-        ("r1", "eth4", "wrong_as", 65300, "easy"),
     ]
-    for idx, (dev, iface, mode, bad_as, diff) in enumerate(bgp_cases):
+    bgp_test = [
+        ("r1", "eth4", "wrong_as", 65200, "easy"),
+        ("r1", "eth4", "wrong_as", 65101, "easy"),
+        ("r1", "eth4", "wrong_as", 65002, "easy"),
+        ("r1", "eth4", "wrong_as", 65300, "easy"),
+        ("r1", "eth4", "wrong_as", 65400, "easy"),
+        ("r1", "eth4", "wrong_as", 65600, "easy"),
+        ("r1", "eth4", "wrong_as", 65999, "easy"),
+        ("r1", "eth4", "neighbor_shutdown", 0, "easy"),
+        ("r1", "eth4", "neighbor_shutdown", 0, "medium"),
+    ]
+    for idx, (dev_n, iface, mode, bad_as, diff) in enumerate(bgp_dev):
         params = {"mode": mode} if mode == "neighbor_shutdown" else {"mode": mode, "bad_as": bad_as}
-        add(
-            ScenarioSpec(
-                scenario_key=f"bgp_misconfig_{idx:02d}_{dev}_{mode}",
-                fault_type="bgp_neighbor_misconfig",
-                root_cause_node=dev,
-                root_cause_interface=iface,
-                location_type="local",
-                observability="logged",
-                difficulty=diff,
-                region="ebgp_r1_isp",
-                params=params,
-            )
-        )
+        add(dev, ScenarioSpec(f"dev_bgp_{idx:02d}_{dev_n}_{mode}", "bgp_neighbor_misconfig", dev_n, iface, "local", "logged", diff, "ebgp_r1_isp", params))
+    for idx, (dev_n, iface, mode, bad_as, diff) in enumerate(bgp_test):
+        params = {"mode": mode} if mode == "neighbor_shutdown" else {"mode": mode, "bad_as": bad_as}
+        add(test, ScenarioSpec(f"test_bgp_{idx:02d}_{dev_n}_{mode}", "bgp_neighbor_misconfig", dev_n, iface, "local", "logged", diff, "ebgp_r1_isp", params))
 
-    # 7. bgp_tcp_blocked (13 scenarios)
-    for idx in range(13):
-        dev = "r1" if idx % 2 == 0 else "isp"
-        iface = "eth4" if dev == "r1" else "eth1"
-        add(
-            ScenarioSpec(
-                scenario_key=f"bgp_tcp_blocked_{idx:02d}_{dev}",
-                fault_type="bgp_tcp_blocked",
-                root_cause_node=dev,
-                root_cause_interface=iface,
-                location_type="local",
-                observability="logged",
-                difficulty="hard",
-                region="ebgp_r1_isp",
-                params={"alert_variant": idx % 3},
-            )
-        )
+    # 7. bgp_tcp_blocked — dev: isp (4) | test: r1 (9) across INPUT/OUTPUT and DROP/REJECT
+    bgp_blk_dev = [
+        ("isp", "eth1", "INPUT", "DROP"),
+        ("isp", "eth1", "OUTPUT", "DROP"),
+        ("isp", "eth1", "INPUT", "REJECT"),
+        ("isp", "eth1", "OUTPUT", "REJECT"),
+    ]
+    bgp_blk_test = [
+        ("r1", "eth4", "INPUT", "DROP"),
+        ("r1", "eth4", "OUTPUT", "DROP"),
+        ("r1", "eth4", "INPUT", "REJECT"),
+        ("r1", "eth4", "OUTPUT", "REJECT"),
+        ("r1", "eth4", "INPUT", "DROP"),
+        ("r1", "eth4", "OUTPUT", "DROP"),
+        ("r1", "eth4", "INPUT", "REJECT"),
+        ("r1", "eth4", "OUTPUT", "REJECT"),
+        ("r1", "eth4", "INPUT", "DROP"),
+    ]
+    for idx, (dev_n, iface, ch, tgt) in enumerate(bgp_blk_dev):
+        add(dev, ScenarioSpec(f"dev_bgptcp_{idx:02d}_{dev_n}_{ch.lower()}_{tgt.lower()}", "bgp_tcp_blocked", dev_n, iface, "local", "logged", "hard", "ebgp_r1_isp", {"chain": ch, "target": tgt}))
+    for idx, (dev_n, iface, ch, tgt) in enumerate(bgp_blk_test):
+        add(test, ScenarioSpec(f"test_bgptcp_{idx:02d}_{dev_n}_{ch.lower()}_{tgt.lower()}", "bgp_tcp_blocked", dev_n, iface, "local", "logged", "hard", "ebgp_r1_isp", {"chain": ch, "target": tgt}))
 
-    # 8. acl_block_traffic (13 scenarios — silent)
-    acl_cases = [
+    # 8. acl_block_traffic — dev: {r2, r5} (4) | test: {r1, r4, isp} (9)
+    acl_dev = [
+        ("r2", "10.1.2.0/24", "10.1.4.0/24", "all", "h1", "h2", "medium", "sw1_segment"),
+        ("r2", "10.1.2.0/24", "10.1.5.0/24", "icmp", "h1", "h3", "medium", "sw1_segment"),
+        ("r5", "10.1.4.0/24", "10.1.5.0/24", "all", "h2", "h3", "hard", "triangle_r1_r4_r5"),
+        ("r5", "10.1.2.0/24", "10.1.5.0/24", "icmp", "h1", "h3", "hard", "triangle_r1_r4_r5"),
+    ]
+    acl_test = [
         ("r1", "10.1.2.0/24", "10.1.4.0/24", "all", "h1", "h2", "hard", "triangle_r1_r4_r5"),
         ("r1", "10.1.2.0/24", "10.1.5.0/24", "all", "h1", "h3", "hard", "triangle_r1_r4_r5"),
         ("r1", "10.1.2.0/24", "203.0.113.0/24", "all", "h1", "h4", "hard", "ebgp_r1_isp"),
         ("r1", "10.1.4.0/24", "203.0.113.0/24", "icmp", "h2", "h4", "hard", "ebgp_r1_isp"),
-        ("r2", "10.1.2.0/24", "10.1.4.0/24", "all", "h1", "h2", "medium", "sw1_segment"),
-        ("r2", "10.1.2.0/24", "10.1.5.0/24", "icmp", "h1", "h3", "medium", "sw1_segment"),
         ("r4", "10.1.2.0/24", "10.1.4.0/24", "all", "h1", "h2", "hard", "triangle_r1_r4_r5"),
         ("r4", "10.1.4.0/24", "10.1.5.0/24", "all", "h2", "h3", "medium", "triangle_r1_r4_r5"),
         ("r4", "10.1.4.0/24", "203.0.113.0/24", "all", "h2", "h4", "medium", "triangle_r1_r4_r5"),
-        ("r5", "10.1.4.0/24", "10.1.5.0/24", "all", "h2", "h3", "hard", "triangle_r1_r4_r5"),
-        ("r5", "10.1.2.0/24", "10.1.5.0/24", "icmp", "h1", "h3", "hard", "triangle_r1_r4_r5"),
         ("isp", "10.1.2.0/24", "203.0.113.0/24", "all", "h1", "h4", "hard", "ebgp_r1_isp"),
         ("isp", "10.1.5.0/24", "203.0.113.0/24", "icmp", "h3", "h4", "hard", "ebgp_r1_isp"),
     ]
-    for idx, (dev, sc, dc, proto, psrc, pdst, diff, reg) in enumerate(acl_cases):
-        add(
-            ScenarioSpec(
-                scenario_key=f"acl_block_{idx:02d}_{dev}_{psrc}_to_{pdst}",
-                fault_type="acl_block_traffic",
-                root_cause_node=dev,
-                root_cause_interface=None,
-                location_type="local",
-                observability="silent",
-                difficulty=diff,
-                region=reg,
-                params={
-                    "src_cidr": sc,
-                    "dst_cidr": dc,
-                    "proto": proto,
-                    "probe_src": psrc,
-                    "probe_dst": pdst,
-                },
-            )
-        )
+    for idx, (dev_n, sc, dc, proto, psrc, pdst, diff, reg) in enumerate(acl_dev):
+        add(dev, ScenarioSpec(f"dev_acl_{idx:02d}_{dev_n}_{psrc}_to_{pdst}", "acl_block_traffic", dev_n, None, "local", "silent", diff, reg, {"src_cidr": sc, "dst_cidr": dc, "proto": proto, "probe_src": psrc, "probe_dst": pdst}))
+    for idx, (dev_n, sc, dc, proto, psrc, pdst, diff, reg) in enumerate(acl_test):
+        add(test, ScenarioSpec(f"test_acl_{idx:02d}_{dev_n}_{psrc}_to_{pdst}", "acl_block_traffic", dev_n, None, "local", "silent", diff, reg, {"src_cidr": sc, "dst_cidr": dc, "proto": proto, "probe_src": psrc, "probe_dst": pdst}))
 
-    # 9. no_fault (13 healthy baseline scenarios)
-    for idx in range(13):
-        add(
-            ScenarioSpec(
-                scenario_key=f"no_fault_{idx:02d}",
-                fault_type="no_fault",
-                root_cause_node="none",
-                root_cause_interface=None,
-                location_type="none",
-                observability="none",
-                difficulty="medium",
-                region="none",
-                params={"alarm_template": idx % 5},
-            )
-        )
+    # 9. no_fault — dev: templates 0..3 (4) | test: templates 4..12 (9)
+    for idx in range(4):
+        add(dev, ScenarioSpec(f"dev_nofault_{idx:02d}", "no_fault", "none", None, "none", "none", "medium", "none", {"alarm_template": idx}))
+    for idx in range(9):
+        add(test, ScenarioSpec(f"test_nofault_{idx:02d}", "no_fault", "none", None, "none", "none", "medium", "none", {"alarm_template": idx + 4}))
 
-    return scenarios
+    return dev, test
+
+
+def build_full_catalog() -> list[ScenarioSpec]:
+    """Return combined list of all 117 scenarios (dev + test)."""
+    dev, test = build_disjoint_dev_test_catalog()
+    return dev + test

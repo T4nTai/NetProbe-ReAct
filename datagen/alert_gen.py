@@ -8,6 +8,7 @@ from datagen.injectors.base import ScenarioSpec
 from datagen.lab_exec import EXPECTED_HOP_IPS, HOST_IPS
 
 NO_FAULT_TEMPLATES: list[tuple[str, list[str]]] = [
+    # Dev templates (0..3)
     (
         "Monitoring system raised a transient reachability warning between h1 (10.1.2.10) and h2 (10.1.4.10). Please verify whether an active network fault exists.",
         ["Transient probe jitter alert reported on path h1 -> h2; requires active verification"],
@@ -24,9 +25,42 @@ NO_FAULT_TEMPLATES: list[tuple[str, list[str]]] = [
         "SNMP threshold alert triggered for routing control-plane activity across AS 65001. Verify whether any routing or connectivity issue is present.",
         ["Control-plane activity threshold warning reported; no confirmed outage yet"],
     ),
+    # Test templates (4..12 — strictly disjoint from dev)
     (
         "Synthetic check reported a single missed ping sample from h3 (10.1.5.10) to h1 (10.1.2.10). Please check if a persistent fault exists.",
         ["Single-sample probe timeout alert between h3 and h1; verify current status"],
+    ),
+    (
+        "NOC dashboard showed a brief OSPF SPF recalculation counter increment in AS 65001. Verify routing convergence and host reachability.",
+        ["OSPF SPF recalculation counter ticked upward; confirm no adjacency loss"],
+    ),
+    (
+        "External gateway monitor logged a short RTT fluctuation from h2 (10.1.4.10) to h4 (203.0.113.10). Check BGP and forwarding paths.",
+        ["Brief RTT fluctuation alert on h2 -> h4 external probe"],
+    ),
+    (
+        "Helpdesk received a report of temporary web timeout from subnet 10.1.2.0/24 toward 10.1.5.0/24. Investigate whether traffic is currently impacted.",
+        ["User report: temporary timeout from h1 (10.1.2.10) toward h3 (10.1.5.10)"],
+    ),
+    (
+        "Automated link-flap watchdog emitted an informational alert on the 10.0.123.0/24 broadcast segment. Confirm all links and adjacencies are healthy.",
+        ["Watchdog informational notice on 10.0.123.0/24; verify interface and OSPF state"],
+    ),
+    (
+        "Border monitoring flagged a momentary BGP keepalive delay on the AS 65001 <-> AS 65100 peering link. Verify eBGP session health.",
+        ["Momentary eBGP keepalive jitter warning between AS 65001 and AS 65100"],
+    ),
+    (
+        "Scheduled post-maintenance health verification requested across all subnets (10.1.2.0/24, 10.1.4.0/24, 10.1.5.0/24, 203.0.113.0/24).",
+        ["Post-maintenance check: verify end-to-end connectivity and expected shortest paths"],
+    ),
+    (
+        "NetFlow anomaly detector flagged a brief drop in flow volume from h3 (10.1.5.10) to h4 (203.0.113.10). Confirm whether a forwarding fault exists.",
+        ["Flow-volume dip alert for traffic from 10.1.5.0/24 to 203.0.113.0/24"],
+    ),
+    (
+        "Core path monitor warned of a possible transient route change between h2 (10.1.4.10) and h1 (10.1.2.10). Validate active forwarding path.",
+        ["Transient path-change warning on h2 -> h1; verify current traceroute hops"],
     ),
 ]
 

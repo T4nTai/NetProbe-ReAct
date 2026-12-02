@@ -1,4 +1,13 @@
-"""Deterministic background log noise generator for N0 (~50), N1 (~500), N2 (~5000) levels."""
+"""Deterministic, regex-resistant background log noise generator for N0/N1/N2 levels.
+
+Design requirements (v2):
+- Uses ONLY the exact same `source` values (`frr`, `ip_monitor`) and `daemon` values
+  (`ospfd`, `bgpd`, `zebra`, `kernel`) as real captured logs (no `syslog` / `systemd`).
+- Every `frr` noise entry carries a realistic FRR 10 xref tag `[XXXXX-XXXXX]` so noise
+  cannot be trivially stripped by regex.
+- Includes ~8% benign "self-recovered / red herring" events on non-root-cause devices so
+  naive keyword/hot-device heuristics cannot shortcut root-cause verification.
+"""
 
 from __future__ import annotations
 
@@ -15,31 +24,79 @@ NOISE_TARGETS: dict[str, int] = {
 }
 
 NOISE_DEVICES = ("r1", "r2", "r3", "r4", "r5", "isp", "sw1")
+OSPF_NOISE_DEVICES = ("r1", "r2", "r3", "r4", "r5")
+BGP_NOISE_DEVICES = ("r1", "isp")
 
-# Strictly benign background telemetry/daemon messages (never mimic root-cause fault keywords)
-ROUTER_NOISE_TEMPLATES: list[tuple[str, str, str, str]] = [
-    ("frr", "ospfd", "info", "SPF calculation completed in {ms}ms for area 0.0.0.0 (no topology change)"),
-    ("frr", "ospfd", "debug", "Periodic LSA refresh check completed on area 0.0.0.0 (seq=0x8000{hex4})"),
-    ("frr", "ospfd", "info", "LSDB checksum verified: total LSAs={lsa_cnt}, area 0.0.0.0 stable"),
-    ("frr", "zebra", "info", "RIB synchronization cycle completed: {rt_cnt} IPv4 routes in sync"),
-    ("frr", "zebra", "debug", "Netlink socket stats poll completed (rx_buf={buf}KB, drops=0)"),
-    ("syslog", "systemd", "info", "Started periodic telemetry health probe (status=ok, duration={ms}ms)"),
-    ("syslog", "kernel", "info", "eth{ifn}: rx_bytes={bytes_val} tx_bytes={bytes_val2} crc_err=0"),
-    ("syslog", "systemd", "info", "chronyd: System clock synchronized within 0.{ms}ms offset"),
-    ("syslog", "kernel", "debug", "neigh: ARP cache gc completed, {arp_cnt} reachable entries retained"),
-    ("syslog", "systemd", "info", "snmpd: Counter poll completed for IF-MIB (ifCount={if_cnt})"),
+# FRR xref ID alphabet (base32 excluding I, O, U)
+FRR_XREF_ALPHABET = "0123456789ABCDEFGHJKLMNPQRSTVWXYZ"
+
+ROUTER_NEIGHBOR_IPS: dict[str, list[str]] = {
+    "r1": ["10.0.123.2", "10.0.123.3", "10.0.14.2", "10.0.15.2"],
+    "r2": ["10.0.123.1", "10.0.123.3"],
+    "r3": ["10.0.123.1", "10.0.123.2"],
+    "r4": ["10.0.14.1", "10.0.45.2"],
+    "r5": ["10.0.15.1", "10.0.45.1"],
+    "isp": ["172.16.0.1"],
+}
+
+ROUTER_IFACES: dict[str, list[str]] = {
+    "r1": ["eth1", "eth2", "eth3", "eth4"],
+    "r2": ["eth1", "eth2"],
+    "r3": ["eth1"],
+    "r4": ["eth1", "eth2", "eth3"],
+    "r5": ["eth1", "eth2", "eth3"],
+    "isp": ["eth1", "eth2"],
+    "sw1": ["eth1", "eth2", "eth3"],
+}
+
+# Routine FRR daemon logs (all formatted with FRR 10 [XXXXX-XXXXX] prefix)
+OSPF_ROUTINE_TEMPLATES: list[tuple[str, str]] = [
+    ("info", "SPF calculation completed in {ms}ms for area 0.0.0.0 (no topology change)"),
+    ("debug", "Periodic LSA refresh check completed on area 0.0.0.0 (seq=0x8000{hex4})"),
+    ("info", "LSDB checksum verified: total LSAs={lsa_cnt}, area 0.0.0.0 stable"),
+    ("debug", "Hello packet processed on {iface} from {peer_ip}, area 0.0.0.0 timers matched"),
+    ("info", "ospf_lsa_refresh_walker: refreshed {lsa_cnt} self-originated LSAs"),
 ]
 
-BGP_NOISE_TEMPLATES: list[tuple[str, str, str, str]] = [
-    ("frr", "bgpd", "debug", "Keepalive timer tick processed for IPv4 unicast table (version={ver})"),
-    ("frr", "bgpd", "info", "BGP bestpath scan completed: {pfx_cnt} prefixes evaluated, 0 changes"),
+ZEBRA_ROUTINE_TEMPLATES: list[tuple[str, str]] = [
+    ("info", "RIB synchronization cycle completed: {rt_cnt} IPv4 routes in sync"),
+    ("debug", "Netlink socket stats poll completed (rx_buf={buf}KB, drops=0)"),
+    ("info", "zebra_dplane: dataplane context queue healthy (pending=0, processed={pkts})"),
+    ("debug", "interface {iface} link-params verified: mtu 1500, flags UP,LOWER_UP"),
 ]
 
-SW1_NOISE_TEMPLATES: list[tuple[str, str, str, str]] = [
-    ("syslog", "kernel", "info", "br0: FDB ageing sweep completed ({mac_cnt} dynamic entries active)"),
-    ("syslog", "kernel", "debug", "br0: port stats poll ok (eth1/eth2/eth3 rx_err=0 tx_err=0)"),
-    ("syslog", "systemd", "info", "lldpd: periodic neighbor refresh cycle completed on br0"),
+BGP_ROUTINE_TEMPLATES: list[tuple[str, str]] = [
+    ("debug", "Keepalive timer tick processed for IPv4 unicast table (version={ver})"),
+    ("info", "BGP bestpath scan completed: {pfx_cnt} prefixes evaluated, 0 changes"),
+    ("debug", "bgp_keepalive_send: sent KEEPALIVE to peer {bgp_peer} (holdtime=15s)"),
 ]
+
+IP_MONITOR_ROUTINE_TEMPLATES: list[tuple[str, str]] = [
+    ("notice", "{idx}: {iface}@if{iflink}: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP"),
+    ("notice", "{idx}: {iface}@if{iflink}: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 master br0 state UP"),
+]
+
+# Self-recovered "red herring" logs (used ONLY on non-root-cause devices so naive regex/H0 fails)
+OSPF_RED_HERRING_TEMPLATES: list[tuple[str, str]] = [
+    ("notice", "AdjChg: Nbr {peer_ip} on {iface}: brief hello delay ({ms}ms), adjacency remains Full"),
+    ("warning", "ospf_read: transient checksum/retransmit spike on {iface} from {peer_ip}, recovered automatically"),
+    ("notice", "nsm_change_state: transient 2-Way check on {iface} ({peer_ip}), re-verified Full immediately"),
+]
+
+BGP_RED_HERRING_TEMPLATES: list[tuple[str, str]] = [
+    ("warning", "%BGP-KEEPALIVE-DELAY: peer {bgp_peer} keepalive jitter ({jitter}s), session remains Established"),
+    ("notice", "bgp_fsm: transient TCP window stall toward {bgp_peer} cleared, state Established"),
+]
+
+IP_MONITOR_RED_HERRING_TEMPLATES: list[tuple[str, str]] = [
+    ("warning", "{idx}: {iface}@if{iflink}: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 state UP (transient carrier check ok)"),
+]
+
+
+def _make_frr_tag(rng: random.Random) -> str:
+    p1 = "".join(rng.choices(FRR_XREF_ALPHABET, k=5))
+    p2 = "".join(rng.choices(FRR_XREF_ALPHABET, k=5))
+    return f"[{p1}-{p2}]"
 
 
 def _parse_iso(ts: str) -> datetime:
@@ -61,32 +118,69 @@ def _make_noise_entry(
     rng: random.Random,
     start_dt: datetime,
     span_sec: float,
+    root_cause_node: str,
 ) -> dict[str, Any]:
     dev = rng.choice(NOISE_DEVICES)
-    if dev == "sw1":
-        src, daemon, sev, tmpl = rng.choice(SW1_NOISE_TEMPLATES)
-    elif dev in ("r1", "isp") and rng.random() < 0.25:
-        src, daemon, sev, tmpl = rng.choice(BGP_NOISE_TEMPLATES)
-    else:
-        src, daemon, sev, tmpl = rng.choice(ROUTER_NOISE_TEMPLATES)
-
+    iface = rng.choice(ROUTER_IFACES[dev])
+    peer_ip = rng.choice(ROUTER_NEIGHBOR_IPS.get(dev, ["10.0.123.1"]))
+    bgp_peer = "172.16.0.2" if dev == "r1" else "172.16.0.1"
     offset = rng.uniform(0.0, max(span_sec, 10.0))
     ts = _format_iso(start_dt + timedelta(seconds=offset))
-    msg = tmpl.format(
-        ms=rng.randint(1, 18),
-        hex4=f"{rng.randint(0, 65535):04x}",
-        lsa_cnt=rng.randint(6, 14),
-        rt_cnt=rng.randint(8, 16),
-        buf=rng.randint(64, 256),
-        ifn=rng.randint(1, 3),
-        bytes_val=rng.randint(12000, 980000),
-        bytes_val2=rng.randint(12000, 980000),
-        arp_cnt=rng.randint(2, 8),
-        if_cnt=rng.randint(3, 5),
-        ver=rng.randint(1, 40),
-        pfx_cnt=rng.randint(2, 8),
-        mac_cnt=rng.randint(3, 9),
-    )
+
+    fmt_kwargs = {
+        "ms": rng.randint(2, 48),
+        "hex4": f"{rng.randint(0, 65535):04x}",
+        "lsa_cnt": rng.randint(6, 14),
+        "rt_cnt": rng.randint(8, 16),
+        "buf": rng.randint(64, 256),
+        "pkts": rng.randint(120, 9500),
+        "ver": rng.randint(1, 40),
+        "pfx_cnt": rng.randint(2, 8),
+        "iface": iface,
+        "peer_ip": peer_ip,
+        "bgp_peer": bgp_peer,
+        "idx": rng.randint(2, 6),
+        "iflink": rng.randint(10, 40),
+        "jitter": f"{rng.uniform(1.5, 3.8):.1f}",
+    }
+
+    # ~8% self-recovered red-herring entries ONLY on non-root-cause devices
+    use_red_herring = (dev != root_cause_node) and (rng.random() < 0.08)
+
+    if dev == "sw1":
+        src, daemon = "ip_monitor", "kernel"
+        if use_red_herring:
+            sev, tmpl = rng.choice(IP_MONITOR_RED_HERRING_TEMPLATES)
+        else:
+            sev, tmpl = IP_MONITOR_ROUTINE_TEMPLATES[1]
+        msg = tmpl.format(**fmt_kwargs)
+    elif rng.random() < 0.12:
+        # Routine kernel/ip_monitor event on routers
+        src, daemon = "ip_monitor", "kernel"
+        if use_red_herring:
+            sev, tmpl = rng.choice(IP_MONITOR_RED_HERRING_TEMPLATES)
+        else:
+            sev, tmpl = IP_MONITOR_ROUTINE_TEMPLATES[0]
+        msg = tmpl.format(**fmt_kwargs)
+    elif dev in BGP_NOISE_DEVICES and (dev == "isp" or rng.random() < 0.30):
+        src, daemon = "frr", "bgpd"
+        if use_red_herring:
+            sev, tmpl = rng.choice(BGP_RED_HERRING_TEMPLATES)
+        else:
+            sev, tmpl = rng.choice(BGP_ROUTINE_TEMPLATES)
+        msg = f"{_make_frr_tag(rng)} {tmpl.format(**fmt_kwargs)}"
+    elif dev in OSPF_NOISE_DEVICES and rng.random() < 0.65:
+        src, daemon = "frr", "ospfd"
+        if use_red_herring:
+            sev, tmpl = rng.choice(OSPF_RED_HERRING_TEMPLATES)
+        else:
+            sev, tmpl = rng.choice(OSPF_ROUTINE_TEMPLATES)
+        msg = f"{_make_frr_tag(rng)} {tmpl.format(**fmt_kwargs)}"
+    else:
+        src, daemon = "frr", "zebra"
+        sev, tmpl = rng.choice(ZEBRA_ROUTINE_TEMPLATES)
+        msg = f"{_make_frr_tag(rng)} {tmpl.format(**fmt_kwargs)}"
+
     return {
         "timestamp": ts,
         "device": dev,
@@ -102,14 +196,9 @@ def build_noise_levels(
     window_start: str,
     window_end: str,
     seed: int,
+    root_cause_node: str = "none",
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[str]]]:
-    """Build N0, N1, N2 JSONL log lists with consistent, non-leaking evidence_ids.
-
-    Real log entries receive deterministic 6-digit random IDs from the same pool as noise entries,
-    ensuring:
-    1. Every real log keeps the EXACT SAME evidence_id across N0, N1, and N2.
-    2. Noise entries cannot be distinguished from real logs by ID format or sequence number.
-    """
+    """Build N0, N1, N2 JSONL log lists with consistent, regex-resistant evidence_ids."""
     rng = random.Random(seed)
     start_dt = _parse_iso(window_start)
     end_dt = _parse_iso(window_end)
@@ -142,12 +231,11 @@ def build_noise_levels(
         )
         real_log_ids_by_device.setdefault(entry.device, []).append(eid)
 
-    # Generate cumulative noise pool up to max(N2) so N0 ⊂ N1 ⊂ N2
     max_target = max(NOISE_TARGETS.values())
     needed_max_noise = max(0, max_target - len(real_records))
     noise_pool: list[dict[str, Any]] = []
     for _ in range(needed_max_noise):
-        rec = _make_noise_entry(rng, start_dt, span_sec)
+        rec = _make_noise_entry(rng, start_dt, span_sec, root_cause_node=root_cause_node)
         rec["evidence_id"] = alloc_id(rec["device"])
         noise_pool.append(rec)
 

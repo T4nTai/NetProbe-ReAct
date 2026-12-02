@@ -13,10 +13,11 @@ Mọi thay đổi schema trong tài liệu này phải được đồng bộ và
 ```text
 data/
 ├── dev/
-│   ├── index.json                      # Danh sách incident_id thuộc tập dev (30%)
+│   ├── index.json                      # [Agent ĐƯỢC đọc] Chỉ chứa danh sách incident_ids (30%, KHÔNG chứa nhãn)
+│   ├── labels_index.json               # [CẤM agent/tool đọc] Bảng metadata/nhãn chỉ dùng cho evaluator.py
 │   └── inc_0001/
 │       ├── alert.json                  # [Agent ĐƯỢC đọc] Triệu chứng sự cố
-│       ├── topology.clab.yml           # [Agent ĐƯỢC đọc] Topology của lab
+│       ├── topology.clab.yml           # [Agent ĐƯỢC đọc] Topology của lab (MTU=1500 trên mọi link)
 │       ├── probes.json                 # [Agent ĐƯỢC đọc] Kết quả ping/traceroute mọi cặp host
 │       ├── logs/
 │       │   ├── N0.jsonl                # [Agent ĐƯỢC đọc] Mức nhiễu N0 (≈ 50 dòng)
@@ -31,8 +32,9 @@ data/
 │       │   └── acl/                    # {r1..r5,isp,sw1}.json (parsed iptables -L -n -v)
 │       └── label.json                  # [CẤM agent/tool đọc] Đáp án chỉ dùng cho evaluator.py
 └── test/
-    ├── index.json                      # Danh sách incident_id thuộc tập test (70%, KHÓA CHẶT)
-    └── inc_0035/ ...
+    ├── index.json                      # [Agent ĐƯỢC đọc] Chỉ chứa danh sách incident_ids (70%, KHÓA CHẶT)
+    ├── labels_index.json               # [CẤM agent/tool đọc] Bảng metadata/nhãn chỉ dùng cho evaluator.py
+    └── inc_0037/ ...
 ```
 
 > **Nguyên tắc chống rò rỉ dữ liệu (Anti-Leakage)**:
@@ -117,8 +119,8 @@ Mọi bản ghi mà 10 tool trả về đều phải mang một `evidence_id` du
 {"evidence_id": "log:r1:000018", "timestamp": "2026-11-25T10:15:12.402Z", "device": "r1", "source": "frr", "daemon": "ospfd", "severity": "notice", "message": "AdjChg: Nbr 10.255.0.2 on eth1:10.0.123.1: Full -> Deleted (InactivityTimer)"}
 {"evidence_id": "log:sw1:000004", "timestamp": "2026-11-25T10:14:32.110Z", "device": "sw1", "source": "ip_monitor", "daemon": "kernel", "severity": "warning", "message": "4: eth2@if18: <BROADCAST,MULTICAST> mtu 1500 master br0 state DOWN"}
 ```
-- `source` ∈ `["frr", "ip_monitor", "syslog"]`
-- `daemon` ∈ `["ospfd", "bgpd", "zebra", "kernel", "systemd"]`
+- `source` ∈ `["frr", "ip_monitor"]` (log nhiễu dùng đúng cùng tập `source` và cùng định dạng mã FRR `[XXXXX-XXXXX]` như log thật, không tách được bằng regex)
+- `daemon` ∈ `["ospfd", "bgpd", "zebra", "kernel"]`
 - `severity` ∈ `["debug", "info", "notice", "warning", "error", "critical"]`
 
 ---
