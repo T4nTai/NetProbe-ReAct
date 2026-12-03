@@ -410,15 +410,20 @@ class Candidate(_OutputModel):
     reason: str
 
 
+# Cited IDs are deliberately NOT format-validated here: a malformed citation must not void the
+# whole prediction. The evaluator counts it as fabricated evidence (hallucination) instead.
+CitedId = Annotated[str, Field(min_length=1)]
+
+
 class EvidenceItem(_OutputModel):
-    evidence_id: EvidenceId
+    evidence_id: CitedId
     summary: str
 
 
 class RuledOutHypothesis(_OutputModel):
     hypothesis: str
     reason: str
-    evidence_ids: list[EvidenceId] = Field(default_factory=list)
+    evidence_ids: list[CitedId] = Field(default_factory=list)
 
 
 class RecommendedAction(_OutputModel):

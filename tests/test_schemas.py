@@ -141,13 +141,22 @@ def _with(**changes: object) -> dict:
         _with(candidates=[{"node": "sw1", "confidence": 1.5, "reason": "x"}]),
         _with(candidates=[{"node": "r9", "confidence": 0.5, "reason": "x"}]),
         _with(fault_type="cable_cut"),
-        _with(evidence=[{"evidence_id": "iface:sw1", "summary": "malformed"}]),
+        _with(evidence=[{"evidence_id": "", "summary": "empty"}]),
         _with(unexpected_field=1),  # strict writer
     ],
 )
 def test_invalid_predictions_rejected(bad: dict) -> None:
     with pytest.raises(ValidationError):
         PredictionRecord.model_validate(bad)
+
+
+def test_malformed_cited_id_is_accepted_for_hallucination_scoring() -> None:
+    """One bad citation must not void the whole prediction; the evaluator flags it instead."""
+    rec = PredictionRecord.model_validate(
+        _with(evidence=[{"evidence_id": "iface:sw1", "summary": "malformed"}])
+    )
+    assert rec.prediction.cited_evidence_ids == ["iface:sw1"]
+    assert not is_valid_evidence_id("iface:sw1")
 
 
 def test_no_fault_and_escalate_predictions() -> None:
