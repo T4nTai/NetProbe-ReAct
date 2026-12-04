@@ -6,6 +6,7 @@ Hệ thống ReAct Agent (xây dựng bằng **LangGraph** + **DeepSeek API**) �
 - Kế hoạch triển khai & phân công: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
 - Thiết kế mạng & IP Plan: [docs/network_design.md](docs/network_design.md)
 - Data Contract (chuẩn 10 tool & schema): [docs/data_contract.md](docs/data_contract.md)
+- Hướng dẫn dùng tools & evaluator: [docs/tools_and_eval.md](docs/tools_and_eval.md)
 
 ## Cấu trúc thư mục
 
@@ -38,6 +39,13 @@ cp .env.example .env
 # Điền DEEPSEEK_API_KEY vào file .env
 ```
 
+Trên **Windows** (chỉ dùng chế độ Replay, không chạy lab), thay hai dòng đầu bằng:
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+```
+
 ## Giải nén Dataset v2 (117 incidents: 36 `dev` / 81 `test`, 100% config-disjoint)
 
 Bản đóng gói chính thức nằm tại `data/releases/b2_dataset_v2.zip`. Sau khi `git pull`, giải nén vào `data/` để sử dụng ngay ở chế độ Replay:
@@ -55,8 +63,28 @@ python -m datagen.qa data/test
 python -m datagen.qa --check-disjoint data
 ```
 
+## Tools & đánh giá
+
+Mọi hệ thống (H0, B0, B1, B1-log, A2, E1, E2) đọc dữ liệu mạng **chỉ qua 10 tool chỉ đọc** và được chấm bằng **cùng một evaluator**. Hướng dẫn chi tiết và code mẫu: [docs/tools_and_eval.md](docs/tools_and_eval.md).
+
+- `tools/replay_backend.py` / `tools/live_backend.py`: trả lời 10 tool từ incident đã lưu / từ lab thật.
+- `tools/network_tools.py`: `ToolSession` cho agent và baseline (giới hạn 15 lần gọi, ghi `runtime_metrics`).
+- `eval/evaluator.py`: chấm `prediction.json` (accuracy, localization, NIKA, bằng chứng, an toàn, hiệu quả).
+
+```bash
+# Thử 10 tool trên một incident
+python -m tools.replay_backend data/dev/inc_0001 --self-test --noise N2
+
+# Chấm điểm các prediction.json
+python -m eval.evaluator --data data --split dev --pred results/predictions/dev --out results/eval_dev
+```
+
+**Chống rò rỉ dữ liệu:** chỉ `eval/` (và test) được đọc `label.json` và `labels_index.json`; `ReplayBackend` chặn cứng hai file này. Mọi tinh chỉnh chỉ làm trên `dev`, **khóa chặt `test`** tới lượt benchmark chính thức.
+
 ## Kiểm thử nhanh
 
 ```bash
 pytest
 ```
+
+Các test trên dữ liệu thật (`data/dev`) tự skip nếu chưa giải nén dataset.
