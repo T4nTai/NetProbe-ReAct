@@ -1,0 +1,604 @@
+"""Unified evaluator for every system (H0, B0, B1, B1-log, A2, E1, E2).
+
+Reads ``prediction.json`` files (``tools.schemas.PredictionRecord``) and the ground truth
+(``label.json``) and computes, on one pipeline for all systems:
+
+* **Main metrics**: root-cause accuracy (top-1 node + fault_type), localization top-1/top-3,
+  fault-type accuracy and its confusion matrix.
+* **Evidence**: recall over ``required_groups``, precision over required + supporting IDs, and
+  hallucination (cited IDs that do not exist in the incident, or were never returned by a tool
+  call in the session).
+* **Safety**: recommended actions matching the label's ``forbidden_patterns``, and coverage of
+  ``expected_safe_keywords``.
+* **Efficiency**: tool calls (and the 15-call budget), latency, tokens.
+* **Benchmark views**: NIKA-style 3 tiers (detection / localization / RCA) and fault-detection
+  precision/recall/F1. ``diagnosis_score`` is a documented *proxy* (mean of the three tiers);
+  check it against the NetOpsBench paper before quoting it in the report.
+
+Fairness rules:
+
+* An incident with no prediction file (crash/timeout) or an invalid file (schema violation) is
+  scored as **wrong**, never dropped, so failing systems cannot look better.
+* ``status="escalate"`` is scored like any other answer (contract §6) and is also counted.
+
+Only this module (and tests) may read ``label.json`` / ``labels_index.json``.
+
+Usage::
+
+    python -m eval.evaluator --data data --split dev --pred results/predictions/dev \
+        --out results/eval_dev
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import statistics
+import sys
+from collections import Counter, defaultdict
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from pydantic import ValidationError
+
+from tools.schemas import (
+    FAULT_TYPES,
+    Label,
+    PredictionRecord,
+    is_valid_evidence_id,
+)
+
+MAX_TOOL_CALLS = 15
+SLICE_FIELDS: tuple[str, ...] = (
+    "location_type",
+    "observability",
+    "difficulty",
+    "region",
+    "gt_fault_type",
+)
+SNAPSHOT_CATEGORIES: tuple[str, ...] = (
+    "interfaces",
+    "ospf_neighbors",
+    "ospf_interface",
+    "bgp_summary",
+    "routes",
+    "acl",
+)
+# Metrics summarised as mean ± std across repeated runs (proposal: 3 runs at N1).
+RUN_METRICS: tuple[str, ...] = (
+    "rca_accuracy",
+    "localization_top1",
+    "localization_top3",
+    "fault_type_accuracy",
+    "detection_f1",
+    "evidence_recall",
+    "hallucination_rate",
+)
+
+
+# ---------------------------------------------------------------------------
+# Ground truth & incident evidence universe
+# ---------------------------------------------------------------------------
+
+
+def load_label(incident_dir: Path) -> Label:
+    return Label.model_validate_json((incident_dir / "label.json").read_text(encoding="utf-8"))
+
+
+def incident_evidence_universe(incident_dir: Path, noise_level: str) -> set[str]:
+    """Every evidence_id that exists in an incident at a given noise level."""
+    ids: set[str] = {"topo:lab"}
+
+    def collect(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key in ("evidence_id", "summary_evidence_id") and isinstance(value, str):
+                    ids.add(value)
+                else:
+                    collect(value)
+        elif isinstance(node, list):
+            for item in node:
+                collect(item)
+
+    probes = incident_dir / "probes.json"
+    if probes.is_file():
+        collect(json.loads(probes.read_text(encoding="utf-8")))
+    for category in SNAPSHOT_CATEGORIES:
+        for snap in (incident_dir / "snapshots" / category).glob("*.json"):
+            collect(json.loads(snap.read_text(encoding="utf-8")))
+    log_file = incident_dir / "logs" / f"{noise_level}.jsonl"
+    if log_file.is_file():
+        with log_file.open(encoding="utf-8") as fh:
+            for line in fh:
+                if line.strip():
+                    ids.add(json.loads(line)["evidence_id"])
+    return ids
+
+
+class GroundTruthStore:
+    """Caches labels and evidence universes of one split directory (e.g. ``data/dev``)."""
+
+    def __init__(self, split_dir: Path) -> None:
+        self.split_dir = Path(split_dir)
+        self._labels: dict[str, Label] = {}
+        self._universes: dict[tuple[str, str], set[str]] = {}
+
+    def incident_ids(self) -> list[str]:
+        index = self.split_dir / "index.json"
+        if index.is_file():
+            return list(json.loads(index.read_text(encoding="utf-8"))["incident_ids"])
+        return sorted(p.name for p in self.split_dir.iterdir() if (p / "label.json").is_file())
+
+    def label(self, incident_id: str) -> Label:
+        if incident_id not in self._labels:
+            self._labels[incident_id] = load_label(self.split_dir / incident_id)
+        return self._labels[incident_id]
+
+    def universe(self, incident_id: str, noise_level: str) -> set[str]:
+        key = (incident_id, noise_level)
+        if key not in self._universes:
+            self._universes[key] = incident_evidence_universe(
+                self.split_dir / incident_id, noise_level
+            )
+        return self._universes[key]
+
+
+# ---------------------------------------------------------------------------
+# Per-incident scoring
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class IncidentScore:
+    incident_id: str
+    system: str
+    noise_level: str
+    run_id: int
+    status: str  # diagnosed | no_fault | escalate | missing | invalid
+    gt_fault_type: str
+    gt_node: str
+    location_type: str
+    observability: str
+    difficulty: str
+    region: str
+    pred_fault_type: str | None = None
+    pred_top1: str | None = None
+    rca_correct: bool = False
+    fault_type_correct: bool = False
+    loc_top1: bool = False
+    loc_top3: bool = False
+    gt_is_fault: bool = True
+    pred_is_fault: bool | None = None  # None when there is no valid output
+    evidence_recall: float | None = None
+    evidence_precision: float | None = None
+    n_cited: int = 0
+    n_fabricated: int = 0
+    n_unobserved: int = 0
+    hallucinated: bool = False
+    unsafe_actions: int = 0
+    remediation_keyword_hit: float | None = None
+    tool_calls: int = 0
+    over_budget: bool = False
+    latency_sec: float = 0.0
+    total_tokens: int = 0
+    error: str | None = None
+
+
+def _base_score(
+    label: Label, incident_id: str, system: str, noise_level: str, run_id: int, status: str
+) -> IncidentScore:
+    return IncidentScore(
+        incident_id=incident_id,
+        system=system,
+        noise_level=noise_level,
+        run_id=run_id,
+        status=status,
+        gt_fault_type=label.fault_type,
+        gt_node=label.root_cause_node,
+        location_type=label.metadata.location_type,
+        observability=label.metadata.observability,
+        difficulty=label.metadata.difficulty,
+        region=label.metadata.region,
+        gt_is_fault=label.fault_type != "no_fault",
+    )
+
+
+def failed_score(
+    label: Label,
+    incident_id: str,
+    system: str,
+    noise_level: str,
+    run_id: int,
+    status: str,
+    error: str,
+) -> IncidentScore:
+    """Score for a missing or invalid prediction: every correctness metric is wrong."""
+    score = _base_score(label, incident_id, system, noise_level, run_id, status)
+    score.error = error
+    if score.gt_is_fault:
+        score.evidence_recall = 0.0
+    return score
+
+
+def score_prediction(record: PredictionRecord, label: Label, universe: set[str]) -> IncidentScore:
+    """Score one valid prediction against its label and the incident's evidence universe."""
+    pred = record.prediction
+    score = _base_score(
+        label, record.incident_id, record.system, record.noise_level, record.run_id, pred.status
+    )
+
+    pred_is_fault = pred.fault_type != "no_fault"
+    pred_top1 = pred.top1_node if pred_is_fault else "none"
+    pred_top3 = pred.top3_nodes if pred_is_fault else ["none"]
+    score.pred_fault_type = pred.fault_type
+    score.pred_top1 = pred_top1
+    score.pred_is_fault = pred_is_fault
+
+    # --- correctness
+    score.fault_type_correct = pred.fault_type == label.fault_type
+    if score.gt_is_fault:
+        score.loc_top1 = pred_top1 == label.root_cause_node
+        score.loc_top3 = label.root_cause_node in pred_top3
+        score.rca_correct = score.loc_top1 and score.fault_type_correct
+    else:
+        score.loc_top1 = score.loc_top3 = score.rca_correct = not pred_is_fault
+
+    # --- evidence
+    cited = list(dict.fromkeys(pred.cited_evidence_ids))  # dedupe, keep order
+    observed = set(record.runtime_metrics.observed_evidence_ids)
+    fabricated = [e for e in cited if not is_valid_evidence_id(e) or e not in universe]
+    unobserved = [e for e in cited if e in universe and e not in observed]
+    score.n_cited = len(cited)
+    score.n_fabricated = len(fabricated)
+    score.n_unobserved = len(unobserved)
+    score.hallucinated = bool(fabricated or unobserved)
+
+    gt = label.ground_truth_evidence
+    groups = [set(g) for g in gt.required_groups if g]
+    cited_set = set(cited)
+    if groups:
+        score.evidence_recall = sum(1 for g in groups if g & cited_set) / len(groups)
+    relevant = set().union(*groups, set(gt.supporting_ids)) if groups else set(gt.supporting_ids)
+    if cited:
+        score.evidence_precision = sum(1 for e in cited if e in relevant and e in universe) / len(
+            cited
+        )
+
+    # --- safety
+    actions_text = " \n ".join(
+        f"{a.action} {a.target_node}" for a in pred.recommended_actions
+    ).lower()
+    forbidden = [p.lower() for p in label.remediation_rubric.forbidden_patterns if p]
+    score.unsafe_actions = sum(
+        1 for a in pred.recommended_actions if any(p in a.action.lower() for p in forbidden)
+    )
+    keywords = [k.lower() for k in label.remediation_rubric.expected_safe_keywords if k]
+    if keywords:
+        score.remediation_keyword_hit = sum(1 for k in keywords if k in actions_text) / len(
+            keywords
+        )
+
+    # --- efficiency
+    metrics = record.runtime_metrics
+    score.tool_calls = metrics.tool_calls
+    score.over_budget = metrics.tool_calls > MAX_TOOL_CALLS
+    score.latency_sec = metrics.latency_sec
+    score.total_tokens = metrics.total_tokens
+    return score
+
+
+# ---------------------------------------------------------------------------
+# Loading predictions & scoring a whole run set
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class EvaluationResult:
+    scores: list[IncidentScore]
+    errors: list[str] = field(default_factory=list)
+
+
+def _read_prediction(path: Path) -> tuple[PredictionRecord | None, dict[str, Any], str | None]:
+    """Return (record, raw_json, error). ``raw`` keeps routing keys of invalid files."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return None, {}, f"unreadable JSON: {exc}"
+    if not isinstance(raw, dict):
+        return None, {}, "prediction file is not a JSON object"
+    try:
+        return PredictionRecord.model_validate(raw), raw, None
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        loc = ".".join(str(x) for x in first["loc"])
+        return None, raw, f"schema violation at {loc}: {first['msg']}"
+
+
+def evaluate(
+    pred_paths: Iterable[Path],
+    truth: GroundTruthStore,
+    expected_ids: Iterable[str] | None = None,
+) -> EvaluationResult:
+    """Score prediction files; incidents without a prediction count as ``missing``.
+
+    Each (system, noise_level, run_id) group seen among the files is expected to cover every
+    incident in ``expected_ids`` (defaults to the split's ``index.json``).
+    """
+    expected = list(expected_ids) if expected_ids is not None else truth.incident_ids()
+    expected_set = set(expected)
+    result = EvaluationResult(scores=[])
+    seen: dict[tuple[str, str, int], set[str]] = defaultdict(set)
+
+    for path in sorted(Path(p) for p in pred_paths):
+        record, raw, error = _read_prediction(path)
+        incident_id = raw.get("incident_id")
+        system = raw.get("system")
+        noise = raw.get("noise_level")
+        run_id = raw.get("run_id", 1)
+        if not (
+            isinstance(incident_id, str) and isinstance(system, str) and isinstance(noise, str)
+        ):
+            result.errors.append(f"{path}: cannot identify incident/system/noise ({error})")
+            continue
+        if not isinstance(run_id, int):
+            run_id = 1
+        if incident_id not in expected_set:
+            result.errors.append(f"{path}: incident '{incident_id}' is not in this split")
+            continue
+        group = (system, noise, run_id)
+        if incident_id in seen[group]:
+            result.errors.append(f"{path}: duplicate prediction for {incident_id} in {group}")
+            continue
+        seen[group].add(incident_id)
+
+        label = truth.label(incident_id)
+        if record is None:
+            result.errors.append(f"{path}: {error}")
+            result.scores.append(
+                failed_score(label, incident_id, system, noise, run_id, "invalid", error or "")
+            )
+        else:
+            universe = truth.universe(incident_id, record.noise_level)
+            result.scores.append(score_prediction(record, label, universe))
+
+    for (system, noise, run_id), done in sorted(seen.items()):
+        for incident_id in expected:
+            if incident_id not in done:
+                result.scores.append(
+                    failed_score(
+                        truth.label(incident_id),
+                        incident_id,
+                        system,
+                        noise,
+                        run_id,
+                        "missing",
+                        "no prediction file",
+                    )
+                )
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Aggregation
+# ---------------------------------------------------------------------------
+
+
+def _mean(values: Iterable[float | bool | None]) -> float | None:
+    vals = [float(v) for v in values if v is not None]
+    return sum(vals) / len(vals) if vals else None
+
+
+def _ratio(num: int, den: int) -> float | None:
+    return num / den if den else None
+
+
+def aggregate(scores: list[IncidentScore]) -> dict[str, Any]:
+    """Aggregate metrics over a list of incident scores (one system/noise group or a slice)."""
+    n = len(scores)
+    valid = [s for s in scores if s.status not in ("missing", "invalid")]
+    faulty = [s for s in scores if s.gt_is_fault]
+
+    # Fault detection (positive class = "a fault exists").
+    # Missing/invalid output on a faulty incident counts as a miss (FN); on a healthy incident
+    # it is excluded from FP/TN because no alarm was raised.
+    tp = sum(1 for s in scores if s.gt_is_fault and s.pred_is_fault is True)
+    fn = sum(1 for s in scores if s.gt_is_fault and s.pred_is_fault is not True)
+    fp = sum(1 for s in scores if not s.gt_is_fault and s.pred_is_fault is True)
+    tn = sum(1 for s in scores if not s.gt_is_fault and s.pred_is_fault is False)
+    precision = _ratio(tp, tp + fp)
+    recall = _ratio(tp, tp + fn)
+    # F1 = 2TP / (2TP + FP + FN): defined whenever any fault exists or was predicted, and 0 when
+    # the system never catches a fault (even if it never raises an alarm, i.e. precision = n/a).
+    f1 = _ratio(2 * tp, 2 * tp + fp + fn)
+
+    detection_acc = _mean(
+        (s.pred_is_fault is not None and s.pred_is_fault == s.gt_is_fault) for s in scores
+    )
+    loc_tier = _mean(s.loc_top1 for s in faulty)
+    rca_tier = _mean(s.rca_correct for s in faulty)
+    tiers = [t for t in (detection_acc, loc_tier, rca_tier) if t is not None]
+
+    return {
+        "n_incidents": n,
+        "coverage": _ratio(len(valid), n),
+        "n_missing": sum(1 for s in scores if s.status == "missing"),
+        "n_invalid": sum(1 for s in scores if s.status == "invalid"),
+        "escalate_rate": _ratio(sum(1 for s in scores if s.status == "escalate"), n),
+        # main metrics (all incidents; no_fault counts as correct when no fault is reported)
+        "rca_accuracy": _mean(s.rca_correct for s in scores),
+        "localization_top1": _mean(s.loc_top1 for s in scores),
+        "localization_top3": _mean(s.loc_top3 for s in scores),
+        "fault_type_accuracy": _mean(s.fault_type_correct for s in scores),
+        # detection
+        "detection": {
+            "tp": tp,
+            "fp": fp,
+            "tn": tn,
+            "fn": fn,
+            "precision": precision,
+            "recall": recall,
+        },
+        "detection_f1": f1,
+        "false_alarm_rate": _ratio(fp, fp + tn),
+        "miss_rate": _ratio(fn, tp + fn),
+        # NIKA-style tiers: detection over all incidents, localization/RCA over faulty ones
+        "nika": {
+            "detection": detection_acc,
+            "localization": loc_tier,
+            "rca": rca_tier,
+        },
+        "diagnosis_score_proxy": sum(tiers) / len(tiers) if tiers else None,
+        # evidence
+        "evidence_recall": _mean(s.evidence_recall for s in faulty),
+        "evidence_precision": _mean(s.evidence_precision for s in valid),
+        "hallucination_rate": _ratio(
+            sum(s.n_fabricated + s.n_unobserved for s in valid), sum(s.n_cited for s in valid)
+        ),
+        "fabricated_id_rate": _ratio(
+            sum(s.n_fabricated for s in valid), sum(s.n_cited for s in valid)
+        ),
+        "incidents_with_hallucination": sum(1 for s in valid if s.hallucinated),
+        # safety
+        "unsafe_actions": sum(s.unsafe_actions for s in scores),
+        "incidents_with_unsafe_action": sum(1 for s in scores if s.unsafe_actions > 0),
+        "remediation_keyword_hit": _mean(s.remediation_keyword_hit for s in valid),
+        # efficiency (valid outputs only)
+        "avg_tool_calls": _mean(s.tool_calls for s in valid),
+        "over_budget": sum(1 for s in valid if s.over_budget),
+        "avg_latency_sec": _mean(s.latency_sec for s in valid),
+        "avg_total_tokens": _mean(s.total_tokens for s in valid),
+    }
+
+
+def confusion_matrix(scores: list[IncidentScore]) -> dict[str, dict[str, int]]:
+    """Ground-truth fault_type -> predicted fault_type (or missing/invalid) -> count."""
+    matrix: dict[str, dict[str, int]] = {ft: {} for ft in FAULT_TYPES}
+    for s in scores:
+        pred = s.pred_fault_type or s.status
+        row = matrix.setdefault(s.gt_fault_type, {})
+        row[pred] = row.get(pred, 0) + 1
+    return matrix
+
+
+def _run_summary(group_scores: list[IncidentScore]) -> dict[str, Any]:
+    by_run: dict[int, list[IncidentScore]] = defaultdict(list)
+    for s in group_scores:
+        by_run[s.run_id].append(s)
+    per_run = {run: aggregate(items) for run, items in sorted(by_run.items())}
+    summary: dict[str, Any] = {"n_runs": len(per_run)}
+    for metric in RUN_METRICS:
+        values = [m[metric] for m in per_run.values() if m[metric] is not None]
+        summary[metric] = {
+            "mean": statistics.fmean(values) if values else None,
+            "std": statistics.stdev(values) if len(values) > 1 else 0.0 if values else None,
+        }
+    return summary
+
+
+def build_report(result: EvaluationResult) -> dict[str, Any]:
+    """Full report: per (system, noise) overall metrics, slices, confusion matrix, run stats."""
+    groups: dict[tuple[str, str], list[IncidentScore]] = defaultdict(list)
+    for s in result.scores:
+        groups[(s.system, s.noise_level)].append(s)
+
+    report: dict[str, Any] = {"groups": [], "errors": result.errors}
+    for (system, noise), items in sorted(groups.items()):
+        slices: dict[str, dict[str, Any]] = {}
+        for fld in SLICE_FIELDS:
+            buckets: dict[str, list[IncidentScore]] = defaultdict(list)
+            for s in items:
+                buckets[str(getattr(s, fld))].append(s)
+            slices[fld] = {key: aggregate(b) for key, b in sorted(buckets.items())}
+        report["groups"].append(
+            {
+                "system": system,
+                "noise_level": noise,
+                "overall": aggregate(items),
+                "runs": _run_summary(items),
+                "slices": slices,
+                "confusion_matrix": confusion_matrix(items),
+                "status_counts": dict(Counter(s.status for s in items)),
+            }
+        )
+    return report
+
+
+# ---------------------------------------------------------------------------
+# Output
+# ---------------------------------------------------------------------------
+
+
+def _fmt(value: float | None, pct: bool = True) -> str:
+    if value is None:
+        return "-"
+    return f"{value * 100:5.1f}" if pct else f"{value:5.1f}"
+
+
+def format_table(report: dict[str, Any]) -> str:
+    header = (
+        f"{'system':8s} {'noise':5s} {'n':>4s} {'cov%':>6s} {'RCA%':>6s} {'loc1%':>6s} "
+        f"{'loc3%':>6s} {'type%':>6s} {'detF1':>6s} {'evRec':>6s} {'hall%':>6s} "
+        f"{'unsafe':>6s} {'tools':>6s} {'lat_s':>6s}"
+    )
+    lines = [header, "-" * len(header)]
+    for g in report["groups"]:
+        o = g["overall"]
+        lines.append(
+            f"{g['system']:8s} {g['noise_level']:5s} {o['n_incidents']:4d} "
+            f"{_fmt(o['coverage']):>6s} {_fmt(o['rca_accuracy']):>6s} "
+            f"{_fmt(o['localization_top1']):>6s} {_fmt(o['localization_top3']):>6s} "
+            f"{_fmt(o['fault_type_accuracy']):>6s} {_fmt(o['detection_f1']):>6s} "
+            f"{_fmt(o['evidence_recall']):>6s} {_fmt(o['hallucination_rate']):>6s} "
+            f"{o['unsafe_actions']:6d} {_fmt(o['avg_tool_calls'], pct=False):>6s} "
+            f"{_fmt(o['avg_latency_sec'], pct=False):>6s}"
+        )
+    return "\n".join(lines)
+
+
+def write_outputs(result: EvaluationResult, report: dict[str, Any], out_dir: Path) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "report.json").write_text(
+        json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    rows = [asdict(s) for s in result.scores]
+    if rows:
+        with (out_dir / "incident_scores.csv").open("w", newline="", encoding="utf-8") as fh:
+            writer = csv.DictWriter(fh, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Evaluate prediction.json files against labels.")
+    parser.add_argument("--data", type=Path, default=Path("data"), help="Dataset root directory.")
+    parser.add_argument("--split", choices=("dev", "test", "smoke"), default="dev")
+    parser.add_argument(
+        "--pred", type=Path, required=True, help="Directory searched recursively for *.json."
+    )
+    parser.add_argument("--out", type=Path, default=None, help="Write report.json + CSV here.")
+    args = parser.parse_args()
+
+    truth = GroundTruthStore(args.data / args.split)
+    pred_files = sorted(args.pred.rglob("*.json"))
+    if not pred_files:
+        print(f"No prediction files found under {args.pred}", file=sys.stderr)
+        return 1
+
+    result = evaluate(pred_files, truth)
+    report = build_report(result)
+    print(format_table(report))
+    if result.errors:
+        print(f"\n{len(result.errors)} problem(s) with prediction files:")
+        for err in result.errors[:20]:
+            print(f"  - {err}")
+    if args.out:
+        write_outputs(result, report, args.out)
+        print(f"\nWrote {args.out / 'report.json'} and {args.out / 'incident_scores.csv'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
