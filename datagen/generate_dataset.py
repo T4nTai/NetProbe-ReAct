@@ -1,14 +1,16 @@
-"""CLI for generating synthetic network RCA incidents on the live Containerlab lab (v2)."""
+"""CLI for generating network RCA incidents with label-independent v3 noise."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import shutil
+import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from datagen.alert_gen import generate_alert
@@ -21,7 +23,7 @@ from datagen.collector import (
 from datagen.injectors.base import ScenarioSpec
 from datagen.injectors.faults import make_injector
 from datagen.lab_exec import LabExecutor, LinkMonitorSession, utc_now_iso
-from datagen.noise_gen import build_noise_levels
+from datagen.noise_gen import NOISE_GENERATOR_VERSION, build_noise_levels
 from datagen.qa import validate_incident, validate_split_disjointness
 from datagen.scenarios import build_disjoint_dev_test_catalog, get_smoke_scenarios
 
@@ -38,6 +40,19 @@ def _write_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
+def _can_resume(incident_dir: Path) -> bool:
+    if not incident_dir.is_dir():
+        return False
+    try:
+        label = json.loads((incident_dir / "label.json").read_text(encoding="utf-8"))
+        return (
+            label["metadata"].get("noise_generator_version") == NOISE_GENERATOR_VERSION
+            and not validate_incident(incident_dir)
+        )
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def generate_one_incident(
     lab: LabExecutor,
     spec: ScenarioSpec,
@@ -46,7 +61,7 @@ def generate_one_incident(
     out_dir: Path,
     topology_src: Path,
 ) -> list[str]:
-    """Run full inject -> capture -> save -> QA -> revert lifecycle for one incident."""
+    """Capture a confirmed incident and publish it after recovery and QA."""
     t0 = time.monotonic()
     print(f"\n[{incident_id}] ({split}) {spec.scenario_key} [{spec.fault_type} @ {spec.root_cause_node}]")
 
@@ -64,19 +79,23 @@ def generate_one_incident(
     window_start = window_start_dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
     monitor = LinkMonitorSession(prefix=lab.prefix)
-    monitor.start()
+    monitor_stopped = False
+    injection_started = False
+    capture_error = None
 
     try:
+        monitor.start()
         # 2. Inject fault and wait for observable effect
+        injection_started = True
         fault_params = injector.inject(lab)
-        effect_ok = injector.wait_for_effect(lab)
-        if not effect_ok:
-            print(f"  [WARN] wait_for_effect returned False for {spec.scenario_key}; proceeding to collect anyway.")
+        if not injector.wait_for_effect(lab):
+            raise RuntimeError(f"Fault effect could not be confirmed for {spec.scenario_key}")
 
         # 3. Collect probes FIRST (so iptables counters increment naturally), then snapshots & logs
         probes = collect_probes(lab)
         snapshots = collect_snapshots(lab)
         monitor_events = monitor.stop()
+        monitor_stopped = True
         raw_logs = collect_raw_logs(lab, monitor_events)
 
         alert_ts = utc_now_iso()
@@ -89,7 +108,6 @@ def generate_one_incident(
             window_start=window_start,
             window_end=window_end,
             seed=spec.variant_seed,
-            root_cause_node=spec.root_cause_node,
         )
 
         # 5. Build alert.json & label.json
@@ -122,47 +140,64 @@ def generate_one_incident(
                 "difficulty": spec.difficulty,
                 "region": spec.region,
                 "real_log_count": len(raw_logs),
+                "noise_generator_version": NOISE_GENERATOR_VERSION,
             },
             "ground_truth_evidence": gt_evidence,
             "remediation_rubric": rubric,
         }
 
-        # 6. Persist incident directory cleanly
-        if out_dir.exists():
-            shutil.rmtree(out_dir)
-        out_dir.mkdir(parents=True, exist_ok=True)
-
-        _write_json(out_dir / "alert.json", alert)
-        _write_json(out_dir / "label.json", label)
-        _write_json(out_dir / "probes.json", probes)
-        shutil.copy2(topology_src, out_dir / "topology.clab.yml")
-
-        for level_name, records in noise_levels.items():
-            _write_jsonl(out_dir / "logs" / f"{level_name}.jsonl", records)
-
-        for cat, dev_map in snapshots.items():
-            for dev, payload in dev_map.items():
-                _write_json(out_dir / "snapshots" / cat / f"{dev}.json", payload)
-
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        capture_error = f"{type(exc).__name__}: {exc}"
     finally:
-        try:
-            monitor.stop()
-        except Exception:
-            pass
-        try:
-            injector.revert(lab)
-            lab.flush_all_acls()
-        except Exception as exc:
-            print(f"  [!] Revert error: {exc}")
-
-    # 7. Validate generated incident immediately
-    errs = validate_incident(out_dir)
-
-    # 8. Wait for soft recovery (fallback to hard reset if needed)
-    if spec.fault_type != "no_fault":
-        if not lab.wait_healthy(timeout=45, poll=2.0):
-            print("  [!] Soft revert did not converge in 45s. Triggering hard reset...")
+        if not monitor_stopped:
+            try:
+                monitor.stop()
+            except Exception as exc:
+                capture_error = capture_error or f"Link monitor cleanup failed: {exc}"
+        cleanup_failed = False
+        if injection_started:
+            try:
+                injector.revert(lab)
+                lab.flush_all_acls()
+            except Exception as exc:
+                cleanup_failed = True
+                print(f"  [!] Revert error: {exc}")
+        if cleanup_failed or (
+            injection_started and spec.fault_type != "no_fault"
+            and not lab.wait_healthy(timeout=45, poll=2.0)
+        ):
+            print("  [!] Soft recovery failed. Triggering hard reset...")
             lab.hard_reset_lab()
+
+    if capture_error is not None:
+        print(f"  -> FAIL | {capture_error}")
+        return [capture_error]
+
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=f".{incident_id}-", dir=out_dir.parent) as temp:
+        staged = Path(temp) / incident_id
+        _write_json(staged / "alert.json", alert)
+        _write_json(staged / "label.json", label)
+        _write_json(staged / "probes.json", probes)
+        shutil.copy2(topology_src, staged / "topology.clab.yml")
+        for level_name, records in noise_levels.items():
+            _write_jsonl(staged / "logs" / f"{level_name}.jsonl", records)
+        for category, devices in snapshots.items():
+            for device, payload in devices.items():
+                _write_json(staged / "snapshots" / category / f"{device}.json", payload)
+        errs = validate_incident(staged)
+        if not errs:
+            previous = out_dir.parent / f"{Path(temp).name}.previous"
+            if out_dir.exists():
+                out_dir.rename(previous)
+            try:
+                staged.rename(out_dir)
+            except OSError:
+                if previous.exists():
+                    previous.rename(out_dir)
+                raise
+            if previous.exists():
+                shutil.rmtree(previous)
 
     elapsed = time.monotonic() - t0
     status_str = "PASS" if not errs else f"FAIL ({len(errs)} errors)"
@@ -175,7 +210,7 @@ def generate_one_incident(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate B2 Network RCA dataset on Containerlab (v2).")
+    parser = argparse.ArgumentParser(description="Generate B2 Network RCA dataset on Containerlab (v3).")
     mode_group = parser.add_mutually_exclusive_group(required=True)
     mode_group.add_argument("--smoke", action="store_true", help="Generate 9 smoke incidents (1 per fault type).")
     mode_group.add_argument("--full", action="store_true", help="Generate full 117-incident disjoint dev/test dataset.")
@@ -194,7 +229,7 @@ def main() -> int:
         for idx, spec in enumerate(scenarios, start=1):
             inc_id = f"smoke_{idx:04d}"
             inc_dir = out_root / inc_id
-            if args.resume and inc_dir.exists() and not validate_incident(inc_dir):
+            if args.resume and _can_resume(inc_dir):
                 print(f"[{inc_id}] Already valid, skipping (--resume).")
                 continue
             errs = generate_one_incident(lab, spec, inc_id, "smoke", inc_dir, topology_src)
@@ -206,7 +241,7 @@ def main() -> int:
     # Full dataset generation (36 disjoint dev / 81 disjoint test)
     data_root = args.out or (repo_root / "data")
     dev_specs, test_specs = build_disjoint_dev_test_catalog()
-    print(f"Full dataset plan (disjoint v2): {len(dev_specs)} dev + {len(test_specs)} test = {len(dev_specs) + len(test_specs)} incidents")
+    print(f"Full dataset plan (disjoint v3): {len(dev_specs)} dev + {len(test_specs)} test = {len(dev_specs) + len(test_specs)} incidents")
 
     inc_counter = 0
     failures = 0
@@ -220,12 +255,13 @@ def main() -> int:
             inc_counter += 1
             inc_id = f"inc_{inc_counter:04d}"
             inc_dir = split_dir / inc_id
-            if args.resume and inc_dir.exists() and not validate_incident(inc_dir):
+            if args.resume and _can_resume(inc_dir):
                 print(f"[{inc_id}] ({split_name}) Already valid, skipping (--resume).")
             else:
                 errs = generate_one_incident(lab, spec, inc_id, split_name, inc_dir, topology_src)
                 if errs:
                     failures += 1
+                    continue
 
             incident_ids.append(inc_id)
             eval_entries.append(
@@ -261,17 +297,18 @@ def main() -> int:
             },
         )
 
-    disjoint_errs = validate_split_disjointness(data_root / "dev", data_root / "test")
+    disjoint_errs = (
+        validate_split_disjointness(data_root / "dev", data_root / "test") if not failures else []
+    )
     if disjoint_errs:
         print("\n[FAIL] Dev/Test disjointness violations:")
         for e in disjoint_errs:
             print(f"  - {e}")
-        failures += len(disjoint_errs)
-    else:
+    elif not failures:
         print("\n[PASS] Dev/Test split verified 100% config-disjoint (0 overlapping scenarios).")
 
     print(f"\n=== FULL DATASET COMPLETE: {inc_counter - failures}/{inc_counter} passed ===")
-    return 0 if failures == 0 else 1
+    return 0 if not failures and not disjoint_errs else 1
 
 
 if __name__ == "__main__":

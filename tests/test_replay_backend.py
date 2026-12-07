@@ -56,7 +56,7 @@ def incident(tmp_path: Path) -> Path:
         )
     ]
     levels, _ = build_noise_levels(
-        raw, "2026-11-25T10:14:30.000Z", "2026-11-25T10:16:30.000Z", seed=7, root_cause_node="sw1"
+        raw, "2026-11-25T10:14:30.000Z", "2026-11-25T10:16:30.000Z", seed=7
     )
     for level, records in levels.items():
         path = inc / "logs" / f"{level}.jsonl"

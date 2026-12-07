@@ -163,6 +163,20 @@ def test_unsafe_action_detected_case_insensitive() -> None:
     assert s.unsafe_actions == 2
 
 
+def test_ruled_out_citations_count_for_hallucination_only() -> None:
+    pred = make_pred(evidence=("probe:ping:h1:h2",))
+    pred["prediction"]["ruled_out"] = [{
+        "hypothesis": "Other fault",
+        "reason": "Compare interface status against probes.",
+        "evidence_ids": ["iface:sw1:eth2", "iface:sw1:eth999", "probe:ping:h1:h2"],
+    }]
+    result = score(pred)
+    assert (result.n_cited, result.n_fabricated, result.n_unobserved) == (3, 1, 1)
+    assert result.hallucinated
+    assert result.evidence_recall == 0.0
+    assert result.evidence_precision == 1.0
+
+
 def test_no_fault_label() -> None:
     healthy = score(
         make_pred("inc_0002", "no_fault", evidence=("probe:ping:h1:h2",), actions=("No action",)),

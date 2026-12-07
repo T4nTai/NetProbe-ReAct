@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 import pytest
@@ -88,6 +91,45 @@ def test_budget_is_hard_and_counts_invalid_calls(incident: Path) -> None:  # noq
     assert session.refused_calls == 1
 
 
+@pytest.mark.parametrize("max_calls", [1, 2])
+def test_concurrent_calls_reserve_budget_before_backend_execution(max_calls: int) -> None:
+    started = Event()
+    release = Event()
+
+    class BlockingBackend(LiveBackend):
+        def get_interface_status(self, device: str) -> dict[str, Any]:
+            if device == "r1":
+                started.set()
+                if not release.wait(timeout=10):
+                    raise TimeoutError("Test did not release the first call")
+            return {"evidence_id": f"iface:{device}:eth1"}
+
+    session = ToolSession(BlockingBackend(lab=FakeLabExecutor()), max_calls=max_calls)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(session.call, "get_interface_status", device="r1")
+        try:
+            assert started.wait(timeout=5)
+            assert session.tool_calls == 1
+            second = pool.submit(session.call, "get_interface_status", device="r2")
+            result = second.result(timeout=5)
+            if max_calls == 1:
+                assert result["budget_exhausted"] is True
+                assert session.refused_calls == 1
+            else:
+                assert result["evidence_id"] == "iface:r2:eth1"
+                assert session.runtime_metrics().observed_evidence_ids == ["iface:r2:eth1"]
+            assert session.tool_calls == max_calls
+            assert session.remaining_calls == 0
+        finally:
+            release.set()
+        assert first.result(timeout=5)["remaining_tool_calls"] == 0
+
+    records = session.call_log_dicts()
+    assert [r["index"] for r in records] == list(range(1, max_calls + 1))
+    assert [r["args"]["device"] for r in records] == ["r1", "r2"][:max_calls]
+    assert all(r["ok"] and r["error"] is None for r in records)
+
+
 def test_backend_exceptions_do_not_crash(incident: Path) -> None:  # noqa: F811
     class Broken(ReplayBackend):
         def get_acl(self, device: str) -> dict[str, Any]:
@@ -149,6 +191,59 @@ def test_langchain_tools_share_the_session(incident: Path) -> None:  # noqa: F81
     assert out["returned"] == 1
     assert session.tool_calls == 2
     assert "acl:r1:FORWARD:1" in session.observed_evidence_ids
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize(
+    ("name", "arguments", "error"),
+    [
+        ("get_acl", {"device": " R1 "}, None),
+        ("get_acl", {"device": "r9"}, "Invalid arguments for get_acl"),
+        ("search_logs", {"limit": 500}, "limit"),
+        ("ping", {"src": "h1"}, "dst"),
+        ("get_topology", {"device": "r1"}, "Invalid arguments"),
+        ("get_acl", {"device": "r1", "config": {}}, "config"),
+        ("get_acl", {"device": "r1", "tool": "get_routes"}, "tool"),
+        ("get_acl", "r1", "JSON object"),
+        ("get_topology", {}, None),
+    ],
+)
+def test_langchain_validation_is_counted_by_session(
+    incident: Path, asynchronous: bool, name: str, arguments: Any, error: str | None
+) -> None:  # noqa: F811
+    pytest.importorskip("langchain_core")
+    session = ToolSession(ReplayBackend(incident))
+    tool = {t.name: t for t in as_langchain_tools(session)}[name]
+    output = asyncio.run(tool.ainvoke(arguments)) if asynchronous else tool.invoke(arguments)
+    result = json.loads(output)
+
+    assert session.tool_calls == 1
+    assert result["remaining_tool_calls"] == 14
+    assert tool.args_schema is TOOL_SPECS[name].args_model
+    record = session.call_log[0]
+    if error:
+        assert error in result["error"]
+        assert not record.ok
+        assert not session.observed_evidence_ids
+    else:
+        assert "error" not in result
+        assert record.ok
+        if name == "get_acl":
+            assert record.args == {"device": "r1"}
+
+
+def test_langchain_invalid_calls_share_budget_with_direct_calls(incident: Path) -> None:  # noqa: F811
+    pytest.importorskip("langchain_core")
+    session = ToolSession(ReplayBackend(incident), max_calls=3)
+    tools = {t.name: t for t in as_langchain_tools(session)}
+    assert "error" in json.loads(tools["get_acl"].invoke({"device": "bad"}))
+    assert "error" in json.loads(tools["get_topology"].invoke({"device": "r1"}))
+    assert "error" not in session.call("get_topology")
+
+    refused = json.loads(tools["get_acl"].invoke({"device": "bad"}))
+    assert refused["budget_exhausted"] is True
+    assert session.tool_calls == 3
+    assert session.refused_calls == 1
 
 
 def test_make_session_modes(incident: Path) -> None:  # noqa: F811

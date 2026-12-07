@@ -51,6 +51,9 @@ Hành vi của `ToolSession`:
 
 - Tham số sai, thiết bị không hợp lệ hay backend lỗi đều trả về `{"error": ...}` để LLM đọc và tự sửa, **không raise**.
 - **Giới hạn cứng 15 lần gọi** (biến `MAX_TOOL_CALLS` trong `.env`). Mọi lần gọi đều bị tính, kể cả gọi sai tham số. Hết lượt thì tool từ chối và yêu cầu đưa ra kết luận.
+- Mỗi yêu cầu được giữ chỗ ngân sách trước khi kiểm tra tham số và chạy backend. Các yêu cầu đồng thời dùng chung ngân sách, nhật ký giữ thứ tự tiếp nhận. Lệnh backend được thực thi ngoài khóa quản lý phiên.
+- Adapter LangChain dùng cùng cơ chế chuẩn hóa và kiểm tra tham số với `session.call()`, gồm cả `invoke()` và `ainvoke()`. Tham số sai trả về JSON lỗi và tiêu thụ một lượt. Schema công bố cho model vẫn giữ các ràng buộc của 10 tool.
+- Ở chế độ Live, lệnh thu thập thất bại hoặc thiếu đầu ra cần thiết được ghi nhận là lỗi. Ping có thống kê mất 100% gói vẫn là một kết quả đo hợp lệ.
 - Ở chế độ Replay, `ping`/`traceroute` **chỉ có giữa các host** (h1..h4), vì datagen chỉ đo host↔host. Ở chế độ Live thì router cũng làm nguồn được.
 
 ## 4. Ghi `prediction.json`
@@ -85,6 +88,8 @@ Báo cáo còn có lát cắt theo `location_type`, `observability`, `difficulty
 
 Quy tắc chấm:
 
-- Incident **thiếu file** (crash/timeout) hoặc **file sai schema** bị tính là **sai**, không bị bỏ qua.
+- Benchmark runner ghi `_run.json` trong mỗi thư mục lượt chạy. Evaluator dùng danh sách incident trong file đó để chấm `missing` khi thiếu prediction, kể cả khi cả lượt chạy thất bại. Với kết quả cũ chưa có manifest, evaluator xác định lượt chạy từ các prediction hiện có.
+- Các prediction thiếu hoặc không hợp lệ đều được tính là sai. Tham số `--incidents` xác định phạm vi chấm của lượt chạy được ghi trong manifest.
+- Tỉ lệ bằng chứng bịa kiểm tra cả `prediction.evidence` và `ruled_out[].evidence_ids`. Precision và recall dùng nhóm bằng chứng chính.
 - `escalate` được chấm như mọi câu trả lời khác và được đếm riêng.
 - `diagnosis_score_proxy` là trung bình 3 tầng NIKA, **chưa phải công thức NetOpsBench chính thức**. Cần đối chiếu paper trước khi đưa vào báo cáo.

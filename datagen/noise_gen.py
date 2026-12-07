@@ -1,12 +1,12 @@
 """Deterministic, regex-resistant background log noise generator for N0/N1/N2 levels.
 
-Design requirements (v2):
+Design requirements:
 - Uses ONLY the exact same `source` values (`frr`, `ip_monitor`) and `daemon` values
   (`ospfd`, `bgpd`, `zebra`, `kernel`) as real captured logs (no `syslog` / `systemd`).
 - Every `frr` noise entry carries a realistic FRR 10 xref tag `[XXXXX-XXXXX]` so noise
   cannot be trivially stripped by regex.
-- Includes ~8% benign "self-recovered / red herring" events on non-root-cause devices so
-  naive keyword/hot-device heuristics cannot shortcut root-cause verification.
+- Samples benign "self-recovered / red herring" events independently of ground truth
+  on all logging devices.
 """
 
 from __future__ import annotations
@@ -16,6 +16,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from datagen.collector import RawLogEntry
+
+NOISE_GENERATOR_VERSION = 3
 
 NOISE_TARGETS: dict[str, int] = {
     "N0": 50,
@@ -76,7 +78,7 @@ IP_MONITOR_ROUTINE_TEMPLATES: list[tuple[str, str]] = [
     ("notice", "{idx}: {iface}@if{iflink}: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 master br0 state UP"),
 ]
 
-# Self-recovered "red herring" logs (used ONLY on non-root-cause devices so naive regex/H0 fails)
+# Self-recovered events sampled on every device without consulting fault labels.
 OSPF_RED_HERRING_TEMPLATES: list[tuple[str, str]] = [
     ("notice", "AdjChg: Nbr {peer_ip} on {iface}: brief hello delay ({ms}ms), adjacency remains Full"),
     ("warning", "ospf_read: transient checksum/retransmit spike on {iface} from {peer_ip}, recovered automatically"),
@@ -118,7 +120,6 @@ def _make_noise_entry(
     rng: random.Random,
     start_dt: datetime,
     span_sec: float,
-    root_cause_node: str,
 ) -> dict[str, Any]:
     dev = rng.choice(NOISE_DEVICES)
     iface = rng.choice(ROUTER_IFACES[dev])
@@ -144,8 +145,7 @@ def _make_noise_entry(
         "jitter": f"{rng.uniform(1.5, 3.8):.1f}",
     }
 
-    # ~8% self-recovered red-herring entries ONLY on non-root-cause devices
-    use_red_herring = (dev != root_cause_node) and (rng.random() < 0.08)
+    use_red_herring = rng.random() < 0.08
 
     if dev == "sw1":
         src, daemon = "ip_monitor", "kernel"
@@ -196,7 +196,6 @@ def build_noise_levels(
     window_start: str,
     window_end: str,
     seed: int,
-    root_cause_node: str = "none",
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[str]]]:
     """Build N0, N1, N2 JSONL log lists with consistent, regex-resistant evidence_ids."""
     rng = random.Random(seed)
@@ -235,7 +234,7 @@ def build_noise_levels(
     needed_max_noise = max(0, max_target - len(real_records))
     noise_pool: list[dict[str, Any]] = []
     for _ in range(needed_max_noise):
-        rec = _make_noise_entry(rng, start_dt, span_sec, root_cause_node=root_cause_node)
+        rec = _make_noise_entry(rng, start_dt, span_sec)
         rec["evidence_id"] = alloc_id(rec["device"])
         noise_pool.append(rec)
 

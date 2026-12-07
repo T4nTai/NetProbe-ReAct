@@ -46,22 +46,31 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 ```
 
-## Giải nén Dataset v2 (117 incidents: 36 `dev` / 81 `test`, 100% config-disjoint)
+## Giải nén Dataset v3 (117 incidents: 36 `dev` / 81 `test`, 100% config-disjoint)
 
-Bản đóng gói chính thức nằm tại `data/releases/b2_dataset_v2.zip`. Sau khi `git pull`, giải nén vào `data/` để sử dụng ngay ở chế độ Replay:
+Bản đóng gói hiện tại nằm tại `data/releases/b2_dataset_v3.zip`. Giải nén vào `data/` để sử dụng ở chế độ Replay:
+
+Dataset v3 được sinh trực tiếp trên lab Containerlab với nhiễu nền độc lập với nhãn thiết
+bị gốc. Cả 117 incident đã qua QA và kiểm tra phân chia dev/test. Thông tin nguồn, kết quả
+kiểm tra và checksum nằm trong `data/releases/b2_dataset_v3.manifest.json` và
+`data/releases/b2_dataset_v3.zip.sha256`. Archive v2 lưu nhiễu cũ có dấu vết nhãn.
 
 ```bash
 # Linux / macOS
-unzip -o data/releases/b2_dataset_v2.zip -d data/
+unzip -o data/releases/b2_dataset_v3.zip -d data/
 
 # Windows PowerShell
-Expand-Archive -Force data/releases/b2_dataset_v2.zip -DestinationPath data/
+Expand-Archive -Force data/releases/b2_dataset_v3.zip -DestinationPath data/
 
-# Kiểm tra toàn vẹn QA v2 (kỳ vọng: 36 dev + 81 test, 0 lỗi, 0 overlap)
+# Kiểm tra toàn vẹn QA (kỳ vọng: 36 dev + 81 test, 0 lỗi, 0 overlap)
 python -m datagen.qa data/dev
 python -m datagen.qa data/test
 python -m datagen.qa --check-disjoint data
 ```
+
+Khi chạy pipeline sinh dữ liệu với `--resume`, incident có phiên bản nhiễu cũ sẽ được sinh lại.
+Pipeline chỉ thêm incident vào index sau khi xác nhận tác động của kịch bản, thu thập
+telemetry thành công và qua QA. Có thể dùng `--resume` để chạy tiếp các ca chưa đạt.
 
 ## Tools & đánh giá
 

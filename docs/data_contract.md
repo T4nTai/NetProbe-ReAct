@@ -276,7 +276,12 @@ Mọi bản ghi mà 10 tool trả về đều phải mang một `evidence_id` du
 - **Cách chấm Evidence Precision / Recall tự động**:
   - **Recall**: Tỉ lệ nhóm trong `required_groups` có ít nhất 1 `evidence_id` xuất hiện trong `prediction.evidence`.
   - **Precision**: Tỉ lệ ID trong `prediction.evidence` thuộc tập `(union(required_groups) ∪ supporting_ids)` và tồn tại thật.
-  - **Hallucination Rate**: Tỉ lệ ID trong `prediction.evidence` không tồn tại trong incident hoặc chưa từng được tool trả về.
+  - **Hallucination Rate**: Tỉ lệ ID duy nhất được trích dẫn trong `prediction.evidence` và `prediction.ruled_out[].evidence_ids` sai định dạng, không tồn tại trong incident hoặc chưa từng được tool trả về.
+
+Metadata của dataset v3 có thêm `noise_generator_version: 3`. Trường này chỉ nằm trong nhãn
+dành cho evaluator và giúp pipeline `--resume` xác định phiên bản nhiễu. Các bộ dữ liệu cũ
+có thể thiếu trường này. Nhiễu nền được sinh từ seed và thông tin lab, độc lập với nhãn
+`root_cause_node` và `fault_type`.
 
 ---
 

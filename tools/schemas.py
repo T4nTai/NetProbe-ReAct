@@ -370,6 +370,7 @@ class LabelMetadata(_InputModel):
     difficulty: Difficulty
     region: Region
     real_log_count: int | None = None
+    noise_generator_version: int | None = None
 
 
 class Label(_InputModel):
@@ -488,6 +489,19 @@ class PredictionRecord(_OutputModel):
     run_id: int = Field(default=1, ge=1)
     prediction: Diagnosis
     runtime_metrics: RuntimeMetrics = Field(default_factory=RuntimeMetrics)
+
+
+RUN_MANIFEST_FILENAME = "_run.json"
+
+
+class BenchmarkRun(_OutputModel):
+    """The set of predictions expected in one benchmark run directory."""
+
+    split: Split
+    system: SystemName
+    noise_level: NoiseLevel
+    run_id: int = Field(ge=1)
+    incident_ids: list[str] = Field(min_length=1)
 
 
 # ---------------------------------------------------------------------------

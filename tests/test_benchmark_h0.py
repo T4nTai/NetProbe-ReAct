@@ -12,6 +12,7 @@ from baselines.base import DiagnosisSystem, IncidentContext, SystemOutput, get_s
 from baselines.h0_hot_device import HotDeviceBaseline, classify_fault
 from eval.evaluator import GroundTruthStore, build_report, evaluate
 from eval.run_benchmark import run_benchmark
+from tests.test_evaluator import FAULT_LABEL
 from tests.test_replay_backend import incident  # noqa: F401  (pytest fixture)
 from tools.network_tools import ToolSession
 from tools.replay_backend import ReplayBackend
@@ -139,12 +140,40 @@ def test_run_benchmark_writes_predictions_and_resumes(incident: Path, tmp_path: 
 
 
 def test_crash_is_logged_and_scored_as_missing(incident: Path, tmp_path: Path) -> None:  # noqa: F811
+    (incident / "label.json").write_text(json.dumps(FAULT_LABEL), encoding="utf-8")
     out = tmp_path / "preds"
-    summary = run_benchmark(_Crashy(), incident.parent, out, ["N1"], verbose=False)
-    assert summary.failed == ["N1/run1/inc_0001"]
+    summary = run_benchmark(_Crashy(), incident.parent, out, ["N1"], runs=2, verbose=False)
+    assert summary.failed == ["N1/run1/inc_0001", "N1/run2/inc_0001"]
     run_dir = out / "dev" / "B0" / "N1" / "run1"
     assert "RuntimeError: boom" in (run_dir / "inc_0001.error.txt").read_text(encoding="utf-8")
     assert not (run_dir / "inc_0001.json").exists()
+    result = evaluate(out.rglob("*.json"), GroundTruthStore(incident.parent))
+    assert not result.errors
+    assert [(s.run_id, s.status) for s in result.scores] == [(1, "missing"), (2, "missing")]
+    overall = build_report(result)["groups"][0]["overall"]
+    assert overall["coverage"] == overall["rca_accuracy"] == 0.0
+    assert overall["n_missing"] == 2
+
+    (run_dir / "inc_0001.json").write_text("{", encoding="utf-8")
+    result = evaluate(out.rglob("*.json"), GroundTruthStore(incident.parent))
+    assert [(s.run_id, s.status) for s in result.scores] == [(1, "invalid"), (2, "missing")]
+
+
+def test_run_manifest_scores_only_selected_incidents(incident: Path, tmp_path: Path) -> None:  # noqa: F811
+    split_dir = incident.parent
+    split_index = {"split": "dev", "count": 2, "incident_ids": ["inc_0001", "inc_0002"]}
+    (split_dir / "index.json").write_text(json.dumps(split_index), encoding="utf-8")
+    (incident / "label.json").write_text(json.dumps(FAULT_LABEL), encoding="utf-8")
+    out = tmp_path / "preds"
+    summary = run_benchmark(
+        _Lazy(), split_dir, out, ["N1"], incident_ids=["inc_0001"], verbose=False
+    )
+    assert summary.written == 1
+    run_dir = out / "dev" / "B1" / "N1" / "run1"
+    (run_dir / "inc_0002.json").write_text("{", encoding="utf-8")
+    result = evaluate(out.rglob("*.json"), GroundTruthStore(split_dir))
+    assert not result.errors
+    assert [(s.incident_id, s.status) for s in result.scores] == [("inc_0001", "no_fault")]
 
 
 @pytest.mark.skipif(not (DEV_DIR / "index.json").is_file(), reason="data/dev not extracted")

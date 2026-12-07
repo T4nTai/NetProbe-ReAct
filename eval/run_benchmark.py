@@ -5,6 +5,7 @@ Output layout (what ``eval/evaluator.py --pred`` reads)::
     <out>/<split>/<system>/<noise>/run<k>/<incident_id>.json        prediction (PredictionRecord)
     <out>/<split>/<system>/<noise>/run<k>/<incident_id>.calls.jsonl  tool-call log
     <out>/<split>/<system>/<noise>/run<k>/<incident_id>.error.txt    traceback if the system crashed
+    <out>/<split>/<system>/<noise>/run<k>/_run.json                  expected incident IDs
 
 * Every incident gets a fresh ``ToolSession`` (15-call budget) on a ``ReplayBackend``.
 * A crash on one incident is logged and skipped; the evaluator then scores it as ``missing``.
@@ -31,7 +32,7 @@ from pydantic import ValidationError
 from baselines.base import SYSTEM_FACTORIES, DiagnosisSystem, IncidentContext, get_system
 from tools.network_tools import make_session
 from tools.replay_backend import list_incidents
-from tools.schemas import NOISE_LEVELS, PredictionRecord
+from tools.schemas import NOISE_LEVELS, RUN_MANIFEST_FILENAME, BenchmarkRun, PredictionRecord
 
 
 @dataclass
@@ -47,12 +48,14 @@ def _write_atomic(path: Path, text: str) -> None:
     tmp.replace(path)
 
 
-def _is_valid_prediction(path: Path) -> bool:
+def _is_valid_prediction(path: Path, system: str, noise: str, run_id: int) -> bool:
     try:
-        PredictionRecord.model_validate_json(path.read_text(encoding="utf-8"))
+        record = PredictionRecord.model_validate_json(path.read_bytes())
     except (OSError, ValidationError, ValueError):
         return False
-    return True
+    return (record.incident_id, record.system, record.noise_level, record.run_id) == (
+        path.stem, system, noise, run_id
+    )
 
 
 def run_incident(
@@ -106,43 +109,60 @@ def run_benchmark(
 ) -> RunSummary:
     split = split_dir.name
     incidents = list_incidents(split_dir)
-    if incident_ids:
+    if incident_ids is not None:
         wanted = set(incident_ids)
+        unknown = wanted.difference(path.name for path in incidents)
+        if unknown:
+            raise ValueError(f"Unknown incident IDs: {', '.join(sorted(unknown))}")
         incidents = [p for p in incidents if p.name in wanted]
+    if not incidents:
+        raise ValueError(f"No incidents selected in {split_dir}")
 
-    summary = RunSummary()
-    for noise in noise_levels:
+    run_dirs = {}
+    for noise in dict.fromkeys(noise_levels):
         for run_id in range(1, runs + 1):
             run_dir = out_dir / split / system.name / noise / f"run{run_id}"
             run_dir.mkdir(parents=True, exist_ok=True)
-            for inc_dir in incidents:
-                pred_path = run_dir / f"{inc_dir.name}.json"
-                error_path = run_dir / f"{inc_dir.name}.error.txt"
-                if resume and pred_path.is_file() and _is_valid_prediction(pred_path):
-                    summary.skipped += 1
-                    continue
-                try:
-                    record, calls = run_incident(system, inc_dir, noise, run_id)
-                except Exception:  # noqa: BLE001 - one crash must not stop the whole run
-                    summary.failed.append(f"{noise}/run{run_id}/{inc_dir.name}")
-                    _write_atomic(error_path, traceback.format_exc())
-                    pred_path.unlink(missing_ok=True)
-                    if verbose:
-                        print(f"  [FAIL] {noise} run{run_id} {inc_dir.name} -> {error_path}")
-                    continue
-                _write_atomic(pred_path, record.model_dump_json(indent=2) + "\n")
-                _write_atomic(
-                    run_dir / f"{inc_dir.name}.calls.jsonl",
-                    "".join(json.dumps(c, ensure_ascii=False) + "\n" for c in calls),
-                )
-                error_path.unlink(missing_ok=True)
-                summary.written += 1
+            manifest = BenchmarkRun(
+                split=split,
+                system=system.name,
+                noise_level=noise,
+                run_id=run_id,
+                incident_ids=[path.name for path in incidents],
+            )
+            _write_atomic(run_dir / RUN_MANIFEST_FILENAME, manifest.model_dump_json(indent=2) + "\n")
+            run_dirs[noise, run_id] = run_dir
+
+    summary = RunSummary()
+    for (noise, run_id), run_dir in run_dirs.items():
+        for inc_dir in incidents:
+            pred_path = run_dir / f"{inc_dir.name}.json"
+            error_path = run_dir / f"{inc_dir.name}.error.txt"
+            if resume and _is_valid_prediction(pred_path, system.name, noise, run_id):
+                summary.skipped += 1
+                continue
+            try:
+                record, calls = run_incident(system, inc_dir, noise, run_id)
+            except Exception:  # noqa: BLE001 - one crash must not stop the whole run
+                summary.failed.append(f"{noise}/run{run_id}/{inc_dir.name}")
+                _write_atomic(error_path, traceback.format_exc())
+                pred_path.unlink(missing_ok=True)
                 if verbose:
-                    p = record.prediction
-                    print(
-                        f"  {noise} run{run_id} {inc_dir.name}: {p.fault_type:22s} "
-                        f"top1={p.top1_node:4s} tools={record.runtime_metrics.tool_calls}"
-                    )
+                    print(f"  [FAIL] {noise} run{run_id} {inc_dir.name} -> {error_path}")
+                continue
+            _write_atomic(pred_path, record.model_dump_json(indent=2) + "\n")
+            _write_atomic(
+                run_dir / f"{inc_dir.name}.calls.jsonl",
+                "".join(json.dumps(c, ensure_ascii=False) + "\n" for c in calls),
+            )
+            error_path.unlink(missing_ok=True)
+            summary.written += 1
+            if verbose:
+                p = record.prediction
+                print(
+                    f"  {noise} run{run_id} {inc_dir.name}: {p.fault_type:22s} "
+                    f"top1={p.top1_node:4s} tools={record.runtime_metrics.tool_calls}"
+                )
     return summary
 
 
@@ -179,16 +199,20 @@ def main() -> int:
 
     system = get_system(args.system)
     t0 = time.perf_counter()
-    summary = run_benchmark(
-        system,
-        split_dir,
-        args.out,
-        args.noise,
-        runs=args.runs,
-        resume=args.resume,
-        incident_ids=args.incidents,
-        verbose=not args.quiet,
-    )
+    try:
+        summary = run_benchmark(
+            system,
+            split_dir,
+            args.out,
+            args.noise,
+            runs=args.runs,
+            resume=args.resume,
+            incident_ids=args.incidents,
+            verbose=not args.quiet,
+        )
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     print(
         f"\n{system.name} on {args.split}: {summary.written} written, {summary.skipped} skipped "
         f"(resume), {len(summary.failed)} failed in {time.perf_counter() - t0:.1f}s"

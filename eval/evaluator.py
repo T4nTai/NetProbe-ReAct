@@ -46,6 +46,8 @@ from pydantic import ValidationError
 
 from tools.schemas import (
     FAULT_TYPES,
+    RUN_MANIFEST_FILENAME,
+    BenchmarkRun,
     Label,
     PredictionRecord,
     is_valid_evidence_id,
@@ -247,10 +249,13 @@ def score_prediction(record: PredictionRecord, label: Label, universe: set[str])
         score.loc_top1 = score.loc_top3 = score.rca_correct = not pred_is_fault
 
     # --- evidence
-    cited = list(dict.fromkeys(pred.cited_evidence_ids))  # dedupe, keep order
+    primary_ids = set(pred.cited_evidence_ids)
+    cited = primary_ids.union(
+        evidence_id for hypothesis in pred.ruled_out for evidence_id in hypothesis.evidence_ids
+    )
     observed = set(record.runtime_metrics.observed_evidence_ids)
-    fabricated = [e for e in cited if not is_valid_evidence_id(e) or e not in universe]
-    unobserved = [e for e in cited if e in universe and e not in observed]
+    fabricated = {e for e in cited if not is_valid_evidence_id(e) or e not in universe}
+    unobserved = cited - fabricated - observed
     score.n_cited = len(cited)
     score.n_fabricated = len(fabricated)
     score.n_unobserved = len(unobserved)
@@ -258,14 +263,11 @@ def score_prediction(record: PredictionRecord, label: Label, universe: set[str])
 
     gt = label.ground_truth_evidence
     groups = [set(g) for g in gt.required_groups if g]
-    cited_set = set(cited)
     if groups:
-        score.evidence_recall = sum(1 for g in groups if g & cited_set) / len(groups)
+        score.evidence_recall = sum(1 for g in groups if g & primary_ids) / len(groups)
     relevant = set().union(*groups, set(gt.supporting_ids)) if groups else set(gt.supporting_ids)
-    if cited:
-        score.evidence_precision = sum(1 for e in cited if e in relevant and e in universe) / len(
-            cited
-        )
+    if primary_ids:
+        score.evidence_precision = len(primary_ids & relevant & universe) / len(primary_ids)
 
     # --- safety
     actions_text = " \n ".join(
@@ -305,7 +307,7 @@ def _read_prediction(path: Path) -> tuple[PredictionRecord | None, dict[str, Any
     """Return (record, raw_json, error). ``raw`` keeps routing keys of invalid files."""
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         return None, {}, f"unreadable JSON: {exc}"
     if not isinstance(raw, dict):
         return None, {}, "prediction file is not a JSON object"
@@ -324,31 +326,80 @@ def evaluate(
 ) -> EvaluationResult:
     """Score prediction files; incidents without a prediction count as ``missing``.
 
-    Each (system, noise_level, run_id) group seen among the files is expected to cover every
-    incident in ``expected_ids`` (defaults to the split's ``index.json``).
+    A run manifest defines its expected incidents even when every prediction is missing.
+    For legacy outputs, infer groups from predictions and use the split's index by default.
     """
-    expected = list(expected_ids) if expected_ids is not None else truth.incident_ids()
+    split_ids = set(truth.incident_ids())
+    expected = list(dict.fromkeys(expected_ids)) if expected_ids is not None else sorted(split_ids)
     expected_set = set(expected)
     result = EvaluationResult(scores=[])
     seen: dict[tuple[str, str, int], set[str]] = defaultdict(set)
 
-    for path in sorted(Path(p) for p in pred_paths):
+    paths = {Path(p).resolve() for p in pred_paths}
+    manifests = {}
+    manifest_dirs = set()
+    for path in sorted(paths):
+        if path.name != RUN_MANIFEST_FILENAME:
+            continue
+        manifest_dirs.add(path.parent)
+        try:
+            run = BenchmarkRun.model_validate_json(path.read_bytes())
+            if run.split != truth.split_dir.name:
+                raise ValueError(f"manifest split {run.split!r} differs from {truth.split_dir.name!r}")
+            if len(set(run.incident_ids)) != len(run.incident_ids):
+                raise ValueError("duplicate incident IDs")
+            unknown = set(run.incident_ids) - split_ids
+            if unknown:
+                raise ValueError(f"unknown incident IDs: {', '.join(sorted(unknown))}")
+        except (OSError, ValueError) as exc:
+            result.errors.append(f"{path}: invalid run manifest ({exc})")
+            continue
+        group = (run.system, run.noise_level, run.run_id)
+        if group in manifests:
+            result.errors.append(f"{path}: duplicate run manifest for {group}")
+            continue
+        manifests[group] = (path.parent, expected_set.intersection(run.incident_ids))
+
+    # The expected filename identifies even unreadable or mislabelled predictions.
+    planned_paths = {}
+    for group, (directory, incident_ids) in manifests.items():
+        for incident_id in incident_ids:
+            path = directory / f"{incident_id}.json"
+            if path in paths or path.is_file():
+                planned_paths[path] = (group, incident_id)
+
+    for path in sorted(set(paths).union(planned_paths)):
+        planned = planned_paths.get(path)
+        if path.parent in manifest_dirs and planned is None:
+            continue
         record, raw, error = _read_prediction(path)
-        incident_id = raw.get("incident_id")
-        system = raw.get("system")
-        noise = raw.get("noise_level")
-        run_id = raw.get("run_id", 1)
-        if not (
-            isinstance(incident_id, str) and isinstance(system, str) and isinstance(noise, str)
-        ):
-            result.errors.append(f"{path}: cannot identify incident/system/noise ({error})")
-            continue
-        if not isinstance(run_id, int):
-            run_id = 1
-        if incident_id not in expected_set:
-            result.errors.append(f"{path}: incident '{incident_id}' is not in this split")
-            continue
-        group = (system, noise, run_id)
+        if planned is not None:
+            group, incident_id = planned
+            system, noise, run_id = group
+            if record is not None and (
+                record.incident_id, record.system, record.noise_level, record.run_id
+            ) != (incident_id, system, noise, run_id):
+                record = None
+                error = "prediction identity differs from run manifest"
+        else:
+            incident_id = raw.get("incident_id")
+            system = raw.get("system")
+            noise = raw.get("noise_level")
+            run_id = raw.get("run_id", 1)
+            if not (
+                isinstance(incident_id, str) and isinstance(system, str) and isinstance(noise, str)
+            ):
+                result.errors.append(f"{path}: cannot identify incident/system/noise ({error})")
+                continue
+            if not isinstance(run_id, int):
+                run_id = 1
+            if incident_id not in expected_set:
+                result.errors.append(f"{path}: incident '{incident_id}' is not in this evaluation")
+                continue
+            group = (system, noise, run_id)
+            if group in manifests:
+                result.errors.append(f"{path}: prediction outside the declared directory for {group}")
+                continue
         if incident_id in seen[group]:
             result.errors.append(f"{path}: duplicate prediction for {incident_id} in {group}")
             continue
@@ -364,9 +415,11 @@ def evaluate(
             universe = truth.universe(incident_id, record.noise_level)
             result.scores.append(score_prediction(record, label, universe))
 
-    for (system, noise, run_id), done in sorted(seen.items()):
+    for system, noise, run_id in sorted(seen.keys() | manifests.keys()):
+        group = (system, noise, run_id)
+        incident_ids = manifests[group][1] if group in manifests else expected_set
         for incident_id in expected:
-            if incident_id not in done:
+            if incident_id in incident_ids and incident_id not in seen[group]:
                 result.scores.append(
                     failed_score(
                         truth.label(incident_id),
@@ -584,7 +637,7 @@ def main() -> int:
     truth = GroundTruthStore(args.data / args.split)
     pred_files = sorted(args.pred.rglob("*.json"))
     if not pred_files:
-        print(f"No prediction files found under {args.pred}", file=sys.stderr)
+        print(f"No predictions or run manifests found under {args.pred}", file=sys.stderr)
         return 1
 
     result = evaluate(pred_files, truth)
@@ -597,7 +650,7 @@ def main() -> int:
     if args.out:
         write_outputs(result, report, args.out)
         print(f"\nWrote {args.out / 'report.json'} and {args.out / 'incident_scores.csv'}")
-    return 0
+    return 0 if result.scores else 1
 
 
 if __name__ == "__main__":

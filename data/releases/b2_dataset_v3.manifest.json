@@ -1,0 +1,44 @@
+{
+  "noise_generator_version": 3,
+  "generated_on": "Ubuntu Containerlab",
+  "finished_at_utc": "2026-12-05T11:06:13.061728+00:00",
+  "source_bundle_sha256": "ef0089db17a9ea1a962c99effed81f5bed1cdc5a13c8cf61cc2f066eab65e556",
+  "incident_counts": {
+    "dev": 36,
+    "test": 81
+  },
+  "fault_counts": {
+    "dev": {
+      "link_down_local": 4,
+      "link_down_remote": 4,
+      "ospf_cost_misconfig": 4,
+      "ospf_mtu_mismatch": 4,
+      "ospf_timer_mismatch": 4,
+      "bgp_neighbor_misconfig": 4,
+      "bgp_tcp_blocked": 4,
+      "acl_block_traffic": 4,
+      "no_fault": 4
+    },
+    "test": {
+      "link_down_local": 9,
+      "link_down_remote": 9,
+      "ospf_cost_misconfig": 9,
+      "ospf_mtu_mismatch": 9,
+      "ospf_timer_mismatch": 9,
+      "bgp_neighbor_misconfig": 9,
+      "bgp_tcp_blocked": 9,
+      "acl_block_traffic": 9,
+      "no_fault": 9
+    }
+  },
+  "qa_errors": 0,
+  "dev_test_config_overlap": 0,
+  "dev_n2_old_shortcut_correct_node_or_none": 4,
+  "dev_n2_all_devices_have_recovered_noise": 36,
+  "lab_healthy_after_generation": true,
+  "lab_images": [
+    "b2-node:latest sha256:28f85cc823556d339d795c3e78ff65967f196795f761375d10f2b9b63884519e",
+    "b2-frr:latest sha256:3ad74f67473f5312d78b051ad1254076fb152cb957a5d91ee66915b0cd67dc23"
+  ],
+  "archive_sha256": "61ebc258a6a2b3ae68a3f237d9c5bd88a6c04ad32de0f83281e318da1db99943"
+}

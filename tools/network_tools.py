@@ -27,6 +27,7 @@ import os
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -162,14 +163,16 @@ class ToolSession:
         self.call_log: list[ToolCallRecord] = []
         self.observed_evidence_ids: set[str] = set()
         self.refused_calls = 0
+        self._lock = Lock()
         self._started = time.perf_counter()
 
     # ------------------------------------------------------------------ state
 
     @property
     def tool_calls(self) -> int:
-        """Calls counted against the budget (executed or rejected for bad arguments)."""
-        return len(self.call_log)
+        """Reserved calls, including in-flight calls and invalid arguments."""
+        with self._lock:
+            return len(self.call_log)
 
     @property
     def remaining_calls(self) -> int:
@@ -186,24 +189,46 @@ class ToolSession:
 
     def call(self, tool: str, **kwargs: Any) -> dict[str, Any]:
         """Run one tool. Always returns a dict; failures come back as ``{"error": ...}``."""
-        if self.budget_exhausted:
-            self.refused_calls += 1
-            return {
-                "error": (
-                    f"Tool-call budget exhausted ({self.max_calls}/{self.max_calls}). "
-                    "No more tools can be run: give your final diagnosis now."
-                ),
-                "budget_exhausted": True,
-            }
+        return self._call(tool, kwargs)
+
+    def _call(self, tool: str, arguments: Any) -> dict[str, Any]:
+        """Shared entry point for keyword calls and raw LangChain tool inputs."""
+        log_args = dict(arguments) if isinstance(arguments, dict) else {"input": arguments}
+        # Reserve the slot before validation or backend work. Backend calls run outside
+        # the lock; their records keep submission order even when results finish out of order.
+        with self._lock:
+            if len(self.call_log) >= self.max_calls:
+                self.refused_calls += 1
+                return {
+                    "error": (
+                        f"Tool-call budget exhausted ({self.max_calls}/{self.max_calls}). "
+                        "No more tools can be run: give your final diagnosis now."
+                    ),
+                    "budget_exhausted": True,
+                }
+            record = ToolCallRecord(
+                index=len(self.call_log) + 1,
+                tool=tool,
+                args=log_args,
+                ok=False,
+                error="Call in progress",
+                latency_ms=0.0,
+            )
+            self.call_log.append(record)
+
+        if not isinstance(arguments, dict):
+            return self._record(
+                record, log_args, {"error": f"Invalid arguments for {tool}: expected a JSON object"}
+            )
         spec = TOOL_SPECS.get(tool)
         if spec is None:
             return self._record(
-                tool, kwargs, {"error": f"Unknown tool '{tool}'. Available: {list(TOOL_NAMES)}"}
+                record, log_args, {"error": f"Unknown tool '{tool}'. Available: {list(TOOL_NAMES)}"}
             )
 
         cleaned = {
             k: (v.strip().lower() if k in _NORMALIZED_KEYS and isinstance(v, str) else v)
-            for k, v in kwargs.items()
+            for k, v in arguments.items()
             if v is not None
         }
         try:
@@ -213,7 +238,7 @@ class ToolSession:
                 f"{'.'.join(str(p) for p in e['loc']) or 'args'}: {e['msg']}" for e in exc.errors()
             )
             return self._record(
-                tool, kwargs, {"error": f"Invalid arguments for {tool}: {problems}"}
+                record, log_args, {"error": f"Invalid arguments for {tool}: {problems}"}
             )
 
         start = time.perf_counter()
@@ -221,27 +246,27 @@ class ToolSession:
             result = getattr(self.backend, tool)(**args)
         except Exception as exc:  # noqa: BLE001 - backend failures must not crash the agent
             result = {"error": f"{tool} failed in backend: {type(exc).__name__}: {exc}"}
-        return self._record(tool, args, result, (time.perf_counter() - start) * 1000)
+        return self._record(record, args, result, (time.perf_counter() - start) * 1000)
 
     def _record(
-        self, tool: str, args: dict[str, Any], result: dict[str, Any], latency_ms: float = 0.0
+        self,
+        record: ToolCallRecord,
+        args: dict[str, Any],
+        result: dict[str, Any],
+        latency_ms: float = 0.0,
     ) -> dict[str, Any]:
         error = result.get("error") if isinstance(result, dict) else None
         ids = sorted(extract_evidence_ids(result)) if error is None else []
-        self.observed_evidence_ids.update(ids)
-        self.call_log.append(
-            ToolCallRecord(
-                index=len(self.call_log) + 1,
-                tool=tool,
-                args=dict(args),
-                ok=error is None,
-                error=error,
-                latency_ms=round(latency_ms, 3),
-                evidence_ids=ids,
-            )
-        )
+        with self._lock:
+            self.observed_evidence_ids.update(ids)
+            record.args = dict(args)
+            record.ok = error is None
+            record.error = error
+            record.latency_ms = round(latency_ms, 3)
+            record.evidence_ids = ids
+            remaining = self.max_calls - len(self.call_log)
         if isinstance(result, dict):
-            result = {**result, "remaining_tool_calls": self.remaining_calls}
+            result = {**result, "remaining_tool_calls": remaining}
         return result
 
     # ------------------------------------------------------------------ reporting
@@ -253,17 +278,19 @@ class ToolSession:
         completion_tokens: int = 0,
     ) -> RuntimeMetrics:
         """Build the ``runtime_metrics`` block of prediction.json for this session."""
-        return RuntimeMetrics(
-            tool_calls=self.tool_calls,
-            latency_sec=round(self.elapsed_sec() if latency_sec is None else latency_sec, 3),
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            total_tokens=prompt_tokens + completion_tokens,
-            observed_evidence_ids=sorted(self.observed_evidence_ids),
-        )
+        with self._lock:
+            return RuntimeMetrics(
+                tool_calls=len(self.call_log),
+                latency_sec=round(self.elapsed_sec() if latency_sec is None else latency_sec, 3),
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=prompt_tokens + completion_tokens,
+                observed_evidence_ids=sorted(self.observed_evidence_ids),
+            )
 
     def call_log_dicts(self) -> list[dict[str, Any]]:
-        return [asdict(r) for r in self.call_log]
+        with self._lock:
+            return [asdict(r) for r in self.call_log]
 
 
 # ---------------------------------------------------------------------------
@@ -294,14 +321,24 @@ def as_langchain_tools(session: ToolSession) -> list[StructuredTool]:
     """LangChain tools bound to ``session``; each returns the tool result as a JSON string."""
     from langchain_core.tools import StructuredTool
 
+    class SessionTool(StructuredTool):
+        def _to_args_and_kwargs(
+            self,
+            tool_input: Any,
+            tool_call_id: str | None = None,
+        ) -> tuple[tuple[Any, ...], dict[str, Any]]:
+            # Keep args_schema for model-facing definitions, and send the entire input
+            # through the session so normalization and failed validation consume a slot.
+            return (tool_input,), {}
+
     def make(name: str):  # noqa: ANN202
-        def run(**kwargs: Any) -> str:
-            return json.dumps(session.call(name, **kwargs), ensure_ascii=False)
+        def run(tool_input: Any) -> str:
+            return json.dumps(session._call(name, tool_input), ensure_ascii=False)
 
         return run
 
     return [
-        StructuredTool.from_function(
+        SessionTool.from_function(
             func=make(spec.name),
             name=spec.name,
             description=spec.description,

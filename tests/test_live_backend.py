@@ -5,9 +5,13 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
+
+from datagen.collector import TelemetryError, collect_probes, collect_raw_logs, collect_snapshots
 from datagen.lab_exec import CmdResult, LinkMonitorEvent
 from tools.backend_base import MAX_LOG_LIMIT, extract_evidence_ids
 from tools.live_backend import LiveBackend
+from tools.network_tools import ToolSession
 
 
 class FakeLabExecutor:
@@ -200,3 +204,64 @@ def test_read_only_validation_rejects_bad_inputs() -> None:
     assert "error" in backend.ping("h1", "10.1.4.10; id")
     assert "error" in backend.search_logs(device="unknown_box")
     assert "error" in backend.search_logs(daemon="sshd")
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        (name, {"device": "r1"})
+        for name in (
+            "get_interface_status", "get_ospf_neighbors", "get_ospf_interface",
+            "get_bgp_summary", "get_routes", "get_acl", "search_logs",
+        )
+    ] + [(name, {"src": "h1", "dst": "h2"}) for name in ("ping", "traceroute")],
+)
+def test_telemetry_failure_returns_error_without_evidence(
+    tool: str, arguments: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lab = FakeLabExecutor()
+
+    def failure(*args: Any, **kwargs: Any) -> CmdResult:
+        return CmdResult(125, "{}", "container unavailable")
+
+    monkeypatch.setattr(lab, "exec", failure)
+    monkeypatch.setattr(lab, "vtysh", failure)
+    session = ToolSession(LiveBackend(lab=lab))
+
+    result = session.call(tool, **arguments)
+    assert "container unavailable" in result["error"]
+    assert "exited with 125" in result["error"]
+    assert not session.call_log[0].ok
+    assert not session.observed_evidence_ids
+    assert not session.backend.observed_evidence_ids
+
+
+def test_successful_empty_snapshot_and_complete_packet_loss(monkeypatch: pytest.MonkeyPatch) -> None:
+    lab = FakeLabExecutor()
+    monkeypatch.setattr(lab, "vtysh", lambda *args, **kwargs: CmdResult(0, "{}", ""))
+    monkeypatch.setattr(
+        lab, "exec",
+        lambda *args, **kwargs: CmdResult(1, "5 packets transmitted, 0 received, 100% packet loss", ""),
+    )
+    session = ToolSession(LiveBackend(lab=lab))
+    assert session.call("get_bgp_summary", device="r1")["peer_count"] == 0
+    assert session.call("ping", src="h1", dst="h2")["loss_pct"] == 100
+    assert all(record.ok for record in session.call_log)
+
+
+@pytest.mark.parametrize(
+    ("collector", "response", "message"),
+    [
+        (collect_snapshots, CmdResult(0, "not JSON", ""), "invalid JSON"),
+        (collect_probes, CmdResult(1, "", "cannot start ping"), "no packet statistics"),
+        (collect_raw_logs, CmdResult(1, "", "log unavailable"), "log unavailable"),
+    ],
+)
+def test_dataset_collectors_reject_unavailable_telemetry(
+    collector: Any, response: CmdResult, message: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lab = FakeLabExecutor()
+    monkeypatch.setattr(lab, "exec", lambda *args, **kwargs: response)
+    args = (lab, []) if collector is collect_raw_logs else (lab,)
+    with pytest.raises(TelemetryError, match=message):
+        collector(*args)

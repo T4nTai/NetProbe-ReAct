@@ -16,10 +16,35 @@ from datagen.lab_exec import (
     HOSTS,
     OSPF_ROUTERS,
     ROUTERS,
+    CmdResult,
     LabExecutor,
     LinkMonitorEvent,
     utc_now_iso,
 )
+
+
+class TelemetryError(RuntimeError):
+    """The lab did not provide usable telemetry."""
+
+
+def _checked_stdout(
+    result: CmdResult, device: str, command: str, *, success_codes: tuple[int, ...] = (0,)
+) -> str:
+    if result.returncode not in success_codes:
+        detail = result.stderr.strip() or result.stdout.strip() or "no output"
+        raise TelemetryError(f"{device}: {command} exited with {result.returncode}: {detail}")
+    return result.stdout
+
+
+def _read_json(result: CmdResult, device: str, command: str, expected_type: type) -> Any:
+    output = _checked_stdout(result, device, command)
+    try:
+        data = json.loads(output)
+    except json.JSONDecodeError as exc:
+        raise TelemetryError(f"{device}: {command} returned invalid JSON") from exc
+    if not isinstance(data, expected_type):
+        raise TelemetryError(f"{device}: {command} expected JSON {expected_type.__name__}")
+    return data
 
 
 @dataclass
@@ -33,14 +58,12 @@ class RawLogEntry:
 
 
 def _parse_ping(src: str, dst: str, dst_ip: str, raw: str) -> dict[str, Any]:
-    tx, rx, loss = 5, 0, 100.0
     avg_rtt: float | None = None
 
     m = re.search(r"(\d+)\s+packets transmitted,\s+(\d+)\s+(?:packets\s+)?received.*?([\d.]+)%\s+packet loss", raw)
-    if m:
-        tx = int(m.group(1))
-        rx = int(m.group(2))
-        loss = float(m.group(3))
+    if not m:
+        raise TelemetryError(f"{src}: ping to {dst} returned no packet statistics")
+    tx, rx, loss = int(m.group(1)), int(m.group(2)), float(m.group(3))
 
     m_rtt = re.search(r"(?:rtt|round-trip)\s+min/avg/max(?:/\w+)?\s*=\s*[\d.]+/([\d.]+)/", raw)
     if m_rtt:
@@ -71,6 +94,8 @@ def _parse_traceroute(src: str, dst: str, dst_ip: str, raw: str) -> dict[str, An
         rtt = float(m.group(3)) if m.group(3) else None
         hops.append({"hop": hop_num, "ip": hop_ip, "rtt_ms": rtt})
 
+    if not hops:
+        raise TelemetryError(f"{src}: traceroute to {dst} returned no hop records")
     reached = any(h["ip"] == dst_ip for h in hops)
     return {
         "evidence_id": f"probe:trace:{src}:{dst}",
@@ -83,6 +108,20 @@ def _parse_traceroute(src: str, dst: str, dst_ip: str, raw: str) -> dict[str, An
     }
 
 
+def collect_ping(lab: LabExecutor, src: str, dst: str, dst_ip: str) -> dict[str, Any]:
+    result = lab.exec(src, ["ping", "-c", "5", "-i", "0.2", "-W", "1", dst_ip], timeout=12)
+    output = _checked_stdout(result, src, f"ping to {dst}", success_codes=(0, 1))
+    return _parse_ping(src, dst, dst_ip, output)
+
+
+def collect_traceroute(lab: LabExecutor, src: str, dst: str, dst_ip: str) -> dict[str, Any]:
+    result = lab.exec(
+        src, ["traceroute", "-n", "-w", "1", "-q", "1", "-m", "10", dst_ip], timeout=15
+    )
+    output = _checked_stdout(result, src, f"traceroute to {dst}")
+    return _parse_traceroute(src, dst, dst_ip, output)
+
+
 def collect_probes(lab: LabExecutor) -> dict[str, Any]:
     """Run ping (-c 5) and traceroute (-n) between all 12 host pairs in parallel."""
     pairs = [(s, d) for s in HOSTS for d in HOSTS if s != d]
@@ -92,13 +131,11 @@ def collect_probes(lab: LabExecutor) -> dict[str, Any]:
     def run_pair(pair: tuple[str, str]) -> tuple[str, dict[str, Any], dict[str, Any]]:
         src, dst = pair
         dst_ip = HOST_IPS[dst]
-        p_res = lab.exec(src, ["ping", "-c", "5", "-i", "0.2", "-W", "1", dst_ip], timeout=12)
-        t_res = lab.exec(src, ["traceroute", "-n", "-w", "1", "-q", "1", "-m", "10", dst_ip], timeout=15)
         key = f"{src}->{dst}"
         return (
             key,
-            _parse_ping(src, dst, dst_ip, p_res.stdout or p_res.stderr),
-            _parse_traceroute(src, dst, dst_ip, t_res.stdout or t_res.stderr),
+            collect_ping(lab, src, dst, dst_ip),
+            collect_traceroute(lab, src, dst, dst_ip),
         )
 
     with ThreadPoolExecutor(max_workers=6) as pool:
@@ -115,7 +152,9 @@ def collect_probes(lab: LabExecutor) -> dict[str, Any]:
 
 def _collect_interfaces(lab: LabExecutor, device: str, ts: str) -> dict[str, Any]:
     res = lab.exec(device, ["ip", "-s", "-j", "link"], timeout=10)
-    raw_ifaces: list[dict[str, Any]] = json.loads(res.stdout) if res.stdout.strip() else []
+    raw_ifaces = _read_json(res, device, "ip -s -j link", list)
+    if not raw_ifaces or any(not isinstance(item, dict) or not item.get("ifname") for item in raw_ifaces):
+        raise TelemetryError(f"{device}: ip link returned no usable interface list")
     parsed: list[dict[str, Any]] = []
     for item in raw_ifaces:
         ifname = item.get("ifname", "")
@@ -145,14 +184,16 @@ def _collect_interfaces(lab: LabExecutor, device: str, ts: str) -> dict[str, Any
 
 def _collect_ospf_neighbors(lab: LabExecutor, device: str, ts: str) -> dict[str, Any]:
     res = lab.vtysh(device, "show ip ospf neighbor json", timeout=10)
-    raw = json.loads(res.stdout) if res.stdout.strip().startswith("{") else {}
+    raw = _read_json(res, device, "show ip ospf neighbor json", dict)
     # FRR 10 may wrap under VRF ("default": {"neighbors": ...}) or top-level "neighbors"
     if "neighbors" in raw:
         neighbors_map = raw.get("neighbors", {})
     elif "default" in raw and isinstance(raw["default"], dict):
         neighbors_map = raw["default"].get("neighbors", {})
-    else:
+    elif not raw:
         neighbors_map = {}
+    else:
+        raise TelemetryError(f"{device}: OSPF neighbor JSON has no neighbor table")
 
     neighbors: list[dict[str, Any]] = []
     for nbr_id, entries in sorted(neighbors_map.items()):
@@ -189,7 +230,9 @@ def _collect_ospf_neighbors(lab: LabExecutor, device: str, ts: str) -> dict[str,
 
 def _collect_ospf_interface(lab: LabExecutor, device: str, ts: str) -> dict[str, Any]:
     res = lab.vtysh(device, "show ip ospf interface json", timeout=10)
-    raw = json.loads(res.stdout) if res.stdout.strip().startswith("{") else {}
+    raw = _read_json(res, device, "show ip ospf interface json", dict)
+    if raw and "interfaces" not in raw:
+        raise TelemetryError(f"{device}: OSPF interface JSON has no interface table")
     ifaces_map = raw.get("interfaces", {})
     interfaces: list[dict[str, Any]] = []
     for ifname, info in sorted(ifaces_map.items()):
@@ -225,7 +268,9 @@ def _collect_ospf_interface(lab: LabExecutor, device: str, ts: str) -> dict[str,
 
 def _collect_bgp_summary(lab: LabExecutor, device: str, ts: str) -> dict[str, Any]:
     res = lab.vtysh(device, "show bgp summary json", timeout=10)
-    raw = json.loads(res.stdout) if res.stdout.strip().startswith("{") else {}
+    raw = _read_json(res, device, "show bgp summary json", dict)
+    if raw and "ipv4Unicast" not in raw:
+        raise TelemetryError(f"{device}: BGP summary JSON has no IPv4 unicast table")
     v4 = raw.get("ipv4Unicast", {})
     peers_map = v4.get("peers", {})
     peers: list[dict[str, Any]] = []
@@ -256,7 +301,7 @@ def _collect_bgp_summary(lab: LabExecutor, device: str, ts: str) -> dict[str, An
 
 def _collect_routes(lab: LabExecutor, device: str, ts: str) -> dict[str, Any]:
     res = lab.vtysh(device, "show ip route json", timeout=10)
-    raw = json.loads(res.stdout) if res.stdout.strip().startswith("{") else {}
+    raw = _read_json(res, device, "show ip route json", dict)
     routes: list[dict[str, Any]] = []
     for prefix, entries in sorted(raw.items()):
         # Skip Containerlab management subnet 172.20.20.0/24 and default mgmt route via eth0
@@ -312,6 +357,7 @@ def _parse_iptables_count(val: str) -> int:
 
 def _collect_acl(lab: LabExecutor, device: str, ts: str) -> dict[str, Any]:
     res = lab.exec(device, ["iptables", "-L", "-n", "-v", "--line-numbers"], timeout=10)
+    output = _checked_stdout(res, device, "iptables -L")
     chains: dict[str, Any] = {}
     current_chain: str | None = None
 
@@ -320,7 +366,7 @@ def _collect_acl(lab: LabExecutor, device: str, ts: str) -> dict[str, Any]:
         r"^\s*(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)(?:\s+(.*))?$"
     )
 
-    for line in res.stdout.splitlines():
+    for line in output.splitlines():
         m_ch = chain_re.match(line)
         if m_ch:
             current_chain = m_ch.group(1)
@@ -360,6 +406,8 @@ def _collect_acl(lab: LabExecutor, device: str, ts: str) -> dict[str, Any]:
                     "extra": (m_r.group(11) or "").strip(),
                 }
             )
+    if not {"INPUT", "FORWARD", "OUTPUT"} <= chains.keys():
+        raise TelemetryError(f"{device}: iptables output is missing filter chain policies")
     return {"device": device, "collected_at": ts, "chains": chains}
 
 
@@ -436,6 +484,11 @@ def _parse_frr_log_line(device: str, line: str) -> RawLogEntry | None:
     )
 
 
+def read_frr_log(lab: LabExecutor, device: str) -> str:
+    result = lab.exec(device, ["cat", "/var/log/frr/frr.log"], timeout=10)
+    return _checked_stdout(result, device, "read FRR log")
+
+
 def collect_raw_logs(
     lab: LabExecutor,
     monitor_events: list[LinkMonitorEvent],
@@ -444,8 +497,7 @@ def collect_raw_logs(
     entries: list[RawLogEntry] = []
 
     for r in ROUTERS:
-        res = lab.exec(r, "cat /var/log/frr/frr.log 2>/dev/null || true", timeout=10)
-        for line in res.stdout.splitlines():
+        for line in read_frr_log(lab, r).splitlines():
             parsed = _parse_frr_log_line(r, line)
             if parsed is not None:
                 entries.append(parsed)

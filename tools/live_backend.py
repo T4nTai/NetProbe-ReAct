@@ -19,8 +19,9 @@ from datagen.collector import (
     _collect_ospf_neighbors,
     _collect_routes,
     _parse_frr_log_line,
-    _parse_ping,
-    _parse_traceroute,
+    collect_ping,
+    collect_traceroute,
+    read_frr_log,
 )
 from datagen.lab_exec import LAB_PREFIX, ROUTERS, LabExecutor, LinkMonitorEvent, utc_now_iso
 from tools.backend_base import (
@@ -143,11 +144,7 @@ class LiveBackend(ToolBackend):
         seen_keys: dict[tuple[str, str, str], int] = {}
 
         for r in target_routers:
-            # Read-only argv exec (no shell interpolation)
-            res = self.lab.exec(r, ["cat", "/var/log/frr/frr.log"], timeout=10)
-            if res.returncode != 0:
-                continue
-            for line in res.stdout.splitlines():
+            for line in read_frr_log(self.lab, r).splitlines():
                 parsed = _parse_frr_log_line(r, line)
                 if parsed is None:
                     continue
@@ -301,9 +298,7 @@ class LiveBackend(ToolBackend):
         if isinstance(resolved, dict):
             return resolved
         src_node, dst_label, dst_ip = resolved
-        res = self.lab.exec(src_node, ["ping", "-c", "5", "-i", "0.2", "-W", "1", dst_ip], timeout=12)
-        data = _parse_ping(src_node, dst_label, dst_ip, res.stdout or res.stderr)
-        return self._track(data)
+        return self._track(collect_ping(self.lab, src_node, dst_label, dst_ip))
 
     # --- Tool 10: traceroute ---
     def traceroute(self, src: str, dst: str) -> dict[str, Any]:
@@ -311,9 +306,7 @@ class LiveBackend(ToolBackend):
         if isinstance(resolved, dict):
             return resolved
         src_node, dst_label, dst_ip = resolved
-        res = self.lab.exec(src_node, ["traceroute", "-n", "-w", "1", "-q", "1", "-m", "10", dst_ip], timeout=15)
-        data = _parse_traceroute(src_node, dst_label, dst_ip, res.stdout or res.stderr)
-        return self._track(data)
+        return self._track(collect_traceroute(self.lab, src_node, dst_label, dst_ip))
 
 
 def _run_self_test() -> int:
