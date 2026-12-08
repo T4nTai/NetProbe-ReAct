@@ -52,8 +52,15 @@ def _h0() -> DiagnosisSystem:
     return HotDeviceBaseline()
 
 
+def _b0() -> DiagnosisSystem:
+    from baselines.b0_playbook import PlaybookBaseline
+
+    return PlaybookBaseline()
+
+
 SYSTEM_FACTORIES: dict[str, Callable[[], DiagnosisSystem]] = {
     "H0": _h0,
+    "B0": _b0,
 }
 
 
