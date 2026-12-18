@@ -114,7 +114,7 @@ def create_app(enable_live=False, enable_faults=False):
     def diagnose(incident: str, noise: Noise, system: Literal["E2", "H0"]):
         path = dev_path(incident)
         try:
-            record, calls = run_incident(get_system(system), path, noise, 1)
+            record, calls, _ = run_incident(get_system(system), path, noise, 1)
         except (ValueError, RuntimeError, OSError, KeyError):
             raise HTTPException(422, "Không thể chẩn đoán incident này.") from None
         return {"record": record.model_dump(mode="json"), "calls": calls}

@@ -88,7 +88,7 @@ def test_runner_keeps_original_id_only_for_routing(tmp_path):
     system = Mock()
     system.name = "H0"
     system.diagnose.return_value = SystemOutput(Diagnosis(status="no_fault", fault_type="no_fault"))
-    record, calls = run_incident(system, folder, "N1", 1)
+    record, calls, _ = run_incident(system, folder, "N1", 1)
     ctx = system.diagnose.call_args.args[0]
     assert not calls and record.incident_id == folder.name
     assert is_opaque_id(ctx.incident_id, "dev")

@@ -230,8 +230,8 @@ def test_unclassified_area_drift(lab):
 def test_dev_replay_is_noise_independent():
     system = get_system("E2")
     for path in list_incidents(DEV):
-        first, calls = run_incident(system, path, "N0", 1)
-        second, _ = run_incident(system, path, "N2", 1)
+        first, calls, _ = run_incident(system, path, "N0", 1)
+        second, _, _ = run_incident(system, path, "N2", 1)
         assert first.prediction == second.prediction
         assert first.prediction.status != "escalate", path.name
         assert first.prediction.evidence

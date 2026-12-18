@@ -11,6 +11,9 @@ Tài liệu cho phần `tools/` và `eval/`. Đặc tả gốc (10 tool, evidenc
 | `tools/replay_backend.py` | `ReplayBackend`: trả lời 10 tool từ một incident đã lưu (dùng khi đánh giá). |
 | `tools/live_backend.py` | `LiveBackend`: chạy lệnh thật qua `docker exec` trên lab (dùng khi demo). |
 | `tools/network_tools.py` | `ToolSession`: kiểm tra tham số, giới hạn 15 lần gọi, nhật ký gọi tool, `runtime_metrics`; adapter cho LangChain và DeepSeek/OpenAI. |
+| `baselines/b0_playbook.py` | B0 chạy cây quyết định cố định qua `ToolSession`. |
+| `baselines/b1_single_shot.py` | B1 và B1-log tạo một prompt từ dữ liệu Replay, có tối đa một lần sửa JSON. |
+| `agent/llm.py` | Client tương thích OpenAI, đọc cấu hình từ môi trường và `.env`. |
 | `baselines/e2_static_analyzer.py` | E2 kiểm tra cấu hình và trạng thái mạng theo thiết kế lab. |
 | `eval/evaluator.py` | Chấm `prediction.json` của mọi hệ thống trên cùng một quy trình. |
 
@@ -69,6 +72,11 @@ Cấu trúc theo [data_contract.md](data_contract.md) §6, kiểm tra bằng `to
 
 Nên lưu theo cấu trúc: `results/predictions/<split>/<system>/<noise>/run<k>/<incident_id>.json`.
 
+`run_incident()` trả về ba giá trị theo thứ tự `record, calls, metadata`.
+Runner lưu metadata khác rỗng vào `<incident_id>.meta.jsonl`. Khi gặp lỗi API
+không thể thử lại, runner dừng và giữ dự đoán đã ghi. Dùng `--resume` sau khi
+khắc phục lỗi, với cùng cấu hình và thư mục đầu ra.
+
 ## 5. Đánh giá
 
 ```bash
@@ -122,3 +130,19 @@ python -m eval.run_benchmark --system E2 --split dev --noise N0 N1 N2 --evaluate
 E2 bỏ qua log và không chạy ping hoặc traceroute. Cùng snapshot và alert sẽ cho cùng
 chẩn đoán ở N0/N1/N2. Các nhóm bằng chứng bắt buộc chứa riêng kết quả probe sẽ thiếu
 trong điểm recall, ngay cả khi E2 xác định đúng thiết bị và loại lỗi.
+
+## 7. B1 và B1-log
+
+Đặt `DEEPSEEK_API_KEY` trong môi trường hoặc `.env` theo `.env.example`.
+Chạy các hệ thống này với client thật sẽ gửi telemetry tới nhà cung cấp đã cấu hình
+và có thể phát sinh chi phí.
+
+B1 thu thập topology, snapshot và probe qua các phương thức chỉ đọc của backend.
+B1-log bổ sung nhật ký theo mức nhiễu. Mô hình không chủ động gọi tool nên
+`tool_calls` bằng 0. Runner ghi nhận ID bằng chứng trong prompt để evaluator đối chiếu.
+
+Khi giới hạn token không đủ cho toàn bộ log, B1-log ưu tiên mức độ nghiêm trọng,
+sau đó chọn sự kiện gần trung điểm từ đầu cửa sổ tới lúc cảnh báo. Bộ chọn dùng
+mốc thời gian gốc trong bộ nhớ. Prompt chỉ chứa cảnh báo đã chuẩn hóa và số giây
+chênh lệch so với cảnh báo, không kèm ID incident hoặc ngày giờ thu thập.
+Xem `log_lines_kept`, `log_lines_dropped` và `prompt_tokens_estimate` trong metadata.
