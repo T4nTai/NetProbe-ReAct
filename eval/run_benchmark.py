@@ -5,10 +5,13 @@ Output layout (what ``eval/evaluator.py --pred`` reads)::
     <out>/<split>/<system>/<noise>/run<k>/<incident_id>.json        prediction (PredictionRecord)
     <out>/<split>/<system>/<noise>/run<k>/<incident_id>.calls.jsonl  tool-call log
     <out>/<split>/<system>/<noise>/run<k>/<incident_id>.error.txt    traceback if the system crashed
+    <out>/<split>/<system>/<noise>/run<k>/<incident_id>.meta.jsonl   system-specific run details
     <out>/<split>/<system>/<noise>/run<k>/_run.json                  expected incident IDs
 
 * Every incident gets a fresh ``ToolSession`` (15-call budget) on a ``ReplayBackend``.
 * A crash on one incident is logged and skipped; the evaluator then scores it as ``missing``.
+* A ``FatalSystemError`` (missing/invalid API key, no credit, unknown model) stops the run and keeps
+  existing predictions; fix the cause and continue with ``--resume``.
 * ``--resume`` skips incidents whose prediction file already exists and is valid (checkpointing).
 * The ``test`` split is locked: it needs ``--allow-test`` (only for the official benchmark).
 
@@ -29,7 +32,13 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from baselines.base import SYSTEM_FACTORIES, DiagnosisSystem, IncidentContext, get_system
+from baselines.base import (
+    SYSTEM_FACTORIES,
+    DiagnosisSystem,
+    FatalSystemError,
+    IncidentContext,
+    get_system,
+)
 from tools.network_tools import make_session
 from tools.replay_backend import list_incidents
 from tools.schemas import NOISE_LEVELS, RUN_MANIFEST_FILENAME, BenchmarkRun, PredictionRecord
@@ -63,8 +72,11 @@ def run_incident(
     incident_dir: Path,
     noise_level: str,
     run_id: int,
-) -> tuple[PredictionRecord, list[dict]]:
-    """Diagnose one incident and build its prediction record (raises if the system crashes)."""
+) -> tuple[PredictionRecord, list[dict], dict]:
+    """Diagnose one incident and build its prediction record (raises if the system crashes).
+
+    Returns the record, the tool-call log and the system's free-form metadata.
+    """
     session = make_session("replay", incident_dir, noise_level)
     ctx = IncidentContext(
         incident_id=incident_dir.name,
@@ -94,7 +106,7 @@ def run_incident(
         prediction=output.diagnosis,
         runtime_metrics=metrics,
     )
-    return record, session.call_log_dicts()
+    return record, session.call_log_dicts(), output.metadata
 
 
 def run_benchmark(
@@ -118,6 +130,7 @@ def run_benchmark(
     if not incidents:
         raise ValueError(f"No incidents selected in {split_dir}")
 
+    system.prepare()  # before touching any output file
     run_dirs = {}
     for noise in dict.fromkeys(noise_levels):
         for run_id in range(1, runs + 1):
@@ -142,7 +155,9 @@ def run_benchmark(
                 summary.skipped += 1
                 continue
             try:
-                record, calls = run_incident(system, inc_dir, noise, run_id)
+                record, calls, metadata = run_incident(system, inc_dir, noise, run_id)
+            except FatalSystemError:
+                raise
             except Exception:  # noqa: BLE001 - one crash must not stop the whole run
                 summary.failed.append(f"{noise}/run{run_id}/{inc_dir.name}")
                 _write_atomic(error_path, traceback.format_exc())
@@ -155,6 +170,11 @@ def run_benchmark(
                 run_dir / f"{inc_dir.name}.calls.jsonl",
                 "".join(json.dumps(c, ensure_ascii=False) + "\n" for c in calls),
             )
+            meta_path = run_dir / f"{inc_dir.name}.meta.jsonl"
+            if metadata:
+                _write_atomic(meta_path, json.dumps(metadata, ensure_ascii=False) + "\n")
+            else:
+                meta_path.unlink(missing_ok=True)
             error_path.unlink(missing_ok=True)
             summary.written += 1
             if verbose:
@@ -210,7 +230,7 @@ def main() -> int:
             incident_ids=args.incidents,
             verbose=not args.quiet,
         )
-    except ValueError as exc:
+    except (ValueError, FatalSystemError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
     print(

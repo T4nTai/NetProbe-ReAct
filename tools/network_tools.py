@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from tools.backend_base import ToolBackend, extract_evidence_ids
+from tools.env import load_env
 from tools.schemas import (
     DeviceArgs,
     GetRoutesArgs,
@@ -44,6 +45,7 @@ from tools.schemas import (
 if TYPE_CHECKING:
     from langchain_core.tools import StructuredTool
 
+load_env()  # before reading MAX_TOOL_CALLS, which is fixed at import time
 MAX_TOOL_CALLS = int(os.getenv("MAX_TOOL_CALLS", "15"))
 _NORMALIZED_KEYS = ("device", "src", "dst", "daemon", "severity")
 

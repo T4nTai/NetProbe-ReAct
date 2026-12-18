@@ -17,6 +17,14 @@ from tools.network_tools import ToolSession
 from tools.schemas import Diagnosis
 
 
+class FatalSystemError(RuntimeError):
+    """The system cannot run at all (missing/invalid API key, no credit, unknown model).
+
+    Unlike a crash on one incident, this stops the whole benchmark run and leaves existing
+    predictions untouched.
+    """
+
+
 @dataclass
 class IncidentContext:
     incident_id: str
@@ -33,12 +41,17 @@ class SystemOutput:
     completion_tokens: int = 0
     # Evidence IDs the system saw outside tool calls (e.g. B1 receives a full data dump).
     extra_observed_ids: set[str] = field(default_factory=set)
+    # Free-form run details worth keeping (e.g. how many log lines B1-log had to drop).
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 class DiagnosisSystem(ABC):
     """Base class for all systems. Subclasses set ``name`` and implement ``diagnose``."""
 
     name: str = ""
+
+    def prepare(self) -> None:  # noqa: B027 - optional hook
+        """Check prerequisites before a run; raise ``FatalSystemError`` if the system can't run."""
 
     @abstractmethod
     def diagnose(self, ctx: IncidentContext) -> SystemOutput:
@@ -58,9 +71,20 @@ def _b0() -> DiagnosisSystem:
     return PlaybookBaseline()
 
 
+def _b1(include_logs: bool) -> Callable[[], DiagnosisSystem]:
+    def factory() -> DiagnosisSystem:
+        from baselines.b1_single_shot import SingleShotBaseline
+
+        return SingleShotBaseline(include_logs=include_logs)
+
+    return factory
+
+
 SYSTEM_FACTORIES: dict[str, Callable[[], DiagnosisSystem]] = {
     "H0": _h0,
     "B0": _b0,
+    "B1": _b1(include_logs=False),
+    "B1-log": _b1(include_logs=True),
 }
 
 
