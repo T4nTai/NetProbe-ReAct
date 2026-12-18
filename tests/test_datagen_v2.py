@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import sys
 from pathlib import Path
 from unittest.mock import Mock
@@ -22,7 +21,7 @@ from tools.live_backend import LiveBackend
 
 def test_fix1_topology_mtu_1500() -> None:
     topo = Path("lab/topology.clab.yml").read_text(encoding="utf-8")
-    assert topo.count("mtu: 1500") == 11, f"Expected mtu: 1500 on all 11 links, got {topo.count('mtu: 1500')}"
+    assert topo.count("mtu: 1500") == 11, "Expected mtu: 1500 on all 11 links"
 
 
 def test_fix3_frr10_ospf_keys_not_none() -> None:
@@ -84,7 +83,7 @@ def test_fix5_noise_indistinguishable_and_no_syslog() -> None:
         window_end="2026-11-25T10:16:30.000Z",
         seed=42,
     )
-    assert len(levels["N0"]) == 50
+    assert len(levels["N0"]) == 200
     assert len(levels["N1"]) == 500
     assert len(levels["N2"]) == 5000
 
@@ -94,10 +93,12 @@ def test_fix5_noise_indistinguishable_and_no_syslog() -> None:
 
     frr_lines = [r for r in n2 if r["source"] == "frr"]
     assert len(frr_lines) > 3000
-    assert all(FRR_XREF_TAG_RE.match(r["message"]) for r in frr_lines), "Some FRR noise lacks [XXXXX-XXXXX] tag"
+    assert all(FRR_XREF_TAG_RE.match(r["message"]) for r in frr_lines), "Missing FRR tag"
 
     # Every logging device can receive self-recovered events, including a fault's source.
-    red_herrings = [r for r in n2 if "transient" in r["message"].lower() or "remains" in r["message"].lower()]
+    red_herrings = [
+        r for r in n2 if "transient" in r["message"].lower() or "remains" in r["message"].lower()
+    ]
     assert len(red_herrings) > 50
     assert {r["device"] for r in red_herrings} == set(NOISE_DEVICES)
 
@@ -146,25 +147,43 @@ def test_background_noise_is_independent_of_real_log_device(device: str) -> None
     noise = generate(device)
     assert noise == generate("r1")
     recovered_devices = {
-        r["device"] for r in noise
+        r["device"]
+        for r in noise
         if "transient" in r["message"].lower() or "remains" in r["message"].lower()
     }
     assert device in recovered_devices
 
 
-@pytest.mark.parametrize("version", [None, 2, NOISE_GENERATOR_VERSION])
+@pytest.mark.parametrize("version", [None, 2, 3, NOISE_GENERATOR_VERSION])
 def test_resume_regenerates_incidents_with_older_noise(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int | None
 ) -> None:
     metadata = {} if version is None else {"noise_generator_version": version}
-    (tmp_path / "label.json").write_text(json.dumps({"metadata": metadata}), encoding="utf-8")
+    spec = get_smoke_scenarios()[0]
+    metadata["alert_generator_version"] = generation.ALERT_GENERATOR_VERSION
+    label = {
+        "incident_id": tmp_path.name,
+        "split": "dev",
+        "scenario_key": spec.scenario_key,
+        "fault_type": spec.fault_type,
+        "root_cause_node": spec.root_cause_node,
+        "root_cause_interface": spec.root_cause_interface,
+        "metadata": metadata,
+    }
+    (tmp_path / "label.json").write_text(json.dumps(label), encoding="utf-8")
     monkeypatch.setattr("datagen.generate_dataset.validate_incident", lambda _: [])
-    assert _can_resume(tmp_path) == (version == NOISE_GENERATOR_VERSION)
+    assert _can_resume(tmp_path, spec, "dev") == (version == NOISE_GENERATOR_VERSION)
+    assert not _can_resume(tmp_path, get_smoke_scenarios()[1], "dev")
+    metadata.pop("alert_generator_version")
+    (tmp_path / "label.json").write_text(json.dumps(label), encoding="utf-8")
+    assert not _can_resume(tmp_path, spec, "dev")
 
 
 @pytest.mark.parametrize("effect_confirmed", [False, True])
 def test_capture_failure_restores_lab_and_preserves_previous_incident(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, effect_confirmed: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    effect_confirmed: bool,
 ) -> None:
     lab = Mock()
     lab.check_healthy.return_value = (True, "ok")
@@ -185,7 +204,9 @@ def test_capture_failure_restores_lab_and_preserves_previous_incident(
         lab, get_smoke_scenarios()[0], out_dir.name, "dev", out_dir, tmp_path / "topology.yml"
     )
 
-    assert ("collector command failed" if effect_confirmed else "could not be confirmed") in errors[0]
+    assert ("collector command failed" if effect_confirmed else "could not be confirmed") in errors[
+        0
+    ]
     assert probes.called is effect_confirmed
     injector.revert.assert_called_once_with(lab)
     monitor.stop.assert_called_once()
@@ -195,25 +216,31 @@ def test_capture_failure_restores_lab_and_preserves_previous_incident(
 
 
 def test_full_generation_excludes_failed_incidents_from_indexes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first, second = get_smoke_scenarios()[:2]
     monkeypatch.setattr(sys, "argv", ["generate_dataset", "--full", "--out", str(tmp_path)])
-    monkeypatch.setattr(generation, "build_disjoint_dev_test_catalog", lambda: ([first, second], []))
     monkeypatch.setattr(
-        generation, "generate_one_incident", Mock(side_effect=[["unconfirmed effect"], []])
+        generation, "build_disjoint_dev_test_catalog", lambda: ([first, second], [])
     )
+    capture = Mock(side_effect=[["unconfirmed effect"], []])
+    monkeypatch.setattr(generation, "generate_one_incident", capture)
     assert generation.main() == 1
     index = json.loads((tmp_path / "dev/index.json").read_bytes())
     labels = json.loads((tmp_path / "dev/labels_index.json").read_bytes())
     assert index["count"] == labels["count"] == 1
-    assert index["incident_ids"] == ["inc_0002"]
-    assert [item["incident_id"] for item in labels["incidents"]] == ["inc_0002"]
+    _, accepted = capture.call_args_list
+    assert index["incident_ids"] == [accepted.args[2]]
+    assert [item["incident_id"] for item in labels["incidents"]] == index["incident_ids"]
+    assert labels["incidents"][0]["scenario_key"] == accepted.args[1].scenario_key
 
 
 @pytest.mark.parametrize("qa_errors", [[], ["invalid snapshot"]])
 def test_generation_publishes_only_after_qa(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, qa_errors: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    qa_errors: list[str],
 ) -> None:
     lab = FakeLabExecutor()
     monkeypatch.setattr(lab, "prefix", "test-lab", raising=False)
@@ -227,7 +254,7 @@ def test_generation_publishes_only_after_qa(
     monkeypatch.setattr(generation, "collect_raw_logs", lambda lab, events: [])
     topology = tmp_path / "topology.clab.yml"
     topology.write_text("name: test-lab\n", encoding="utf-8")
-    out_dir = tmp_path / "inc_0001"
+    out_dir = tmp_path / ("inc_" + "a" * 32)
     out_dir.mkdir()
     previous = out_dir / "previous.txt"
     previous.write_text("previous", encoding="utf-8")
@@ -240,10 +267,20 @@ def test_generation_publishes_only_after_qa(
         return qa_errors
 
     monkeypatch.setattr(generation, "validate_incident", check_staged)
-    assert generation.generate_one_incident(
-        lab, get_smoke_scenarios()[-1], out_dir.name, "dev", out_dir, topology
-    ) == qa_errors
+    assert (
+        generation.generate_one_incident(
+            lab, get_smoke_scenarios()[-1], out_dir.name, "dev", out_dir, topology
+        )
+        == qa_errors
+    )
 
     assert previous.is_file() == bool(qa_errors)
     assert (out_dir / "label.json").is_file() == (not qa_errors)
     assert sorted(tmp_path.iterdir()) == sorted([out_dir, topology])
+    if not qa_errors:
+        assert not real_validate(out_dir)
+        alert_path = out_dir / "alert.json"
+        alert = json.loads(alert_path.read_bytes())
+        alert["summary"] = "Label-specific template"
+        alert_path.write_text(json.dumps(alert), encoding="utf-8")
+        assert "Alert does not match measured probe symptoms" in real_validate(out_dir)

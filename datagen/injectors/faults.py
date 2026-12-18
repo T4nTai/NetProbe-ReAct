@@ -107,7 +107,7 @@ class LinkDownLocalInjector(FaultInjector):
         dev = self.spec.root_cause_node
         iface = self.spec.root_cause_interface
         assert iface is not None
-        lab.exec(dev, f"ip link set {iface} up")
+        lab.exec(dev, f"ip link set {iface} up", check=True)
 
     def build_ground_truth_evidence(
         self, available_ids: set[str], real_log_ids_by_device: dict[str, list[str]]
@@ -177,7 +177,7 @@ class LinkDownRemoteInjector(FaultInjector):
     def revert(self, lab: LabExecutor) -> None:
         iface = self.spec.root_cause_interface
         assert iface is not None
-        lab.exec("sw1", f"ip link set {iface} up")
+        lab.exec("sw1", f"ip link set {iface} up", check=True)
 
     def build_ground_truth_evidence(
         self, available_ids: set[str], real_log_ids_by_device: dict[str, list[str]]
@@ -233,7 +233,9 @@ class OspfCostMisconfigInjector(FaultInjector):
         expected_hops = EXPECTED_HOP_IPS.get((src_host, dst_host))
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            out = lab.exec(src_host, ["traceroute", "-n", "-w", "1", "-q", "1", HOST_IPS[dst_host]]).stdout
+            out = lab.exec(
+                src_host, ["traceroute", "-n", "-w", "1", "-q", "1", HOST_IPS[dst_host]]
+            ).stdout
             hop_lines = [ln for ln in out.splitlines() if ln.strip() and ln.strip()[0].isdigit()]
             if expected_hops is None or len(hop_lines) > len(expected_hops):
                 return True
@@ -244,7 +246,7 @@ class OspfCostMisconfigInjector(FaultInjector):
         dev = self.spec.root_cause_node
         iface = self.spec.root_cause_interface
         assert iface is not None
-        lab.vtysh(dev, ["configure terminal", f"interface {iface}", "ip ospf cost 10"])
+        lab.vtysh(dev, ["configure terminal", f"interface {iface}", "ip ospf cost 10"], check=True)
 
     def build_ground_truth_evidence(
         self, available_ids: set[str], real_log_ids_by_device: dict[str, list[str]]
@@ -258,7 +260,9 @@ class OspfCostMisconfigInjector(FaultInjector):
             [f"ospf_if:{dev}:{iface}"],
             [f"probe:trace:{src_host}:{dst_host}"],
         ]
-        supporting = [eid for eid in available_ids if eid.startswith(f"route:{dev}:") or eid.startswith("probe:trace:")]
+        supporting = [
+            eid for eid in available_ids if eid.startswith((f"route:{dev}:", "probe:trace:"))
+        ]
         return {
             "required_groups": _filter_groups(groups, available_ids),
             "supporting_ids": _filter_existing(sorted(set(supporting)), available_ids),
@@ -305,11 +309,11 @@ class OspfMtuMismatchInjector(FaultInjector):
         dev = self.spec.root_cause_node
         iface = self.spec.root_cause_interface
         assert iface is not None
-        lab.exec(dev, f"ip link set {iface} mtu 1500")
+        lab.exec(dev, f"ip link set {iface} mtu 1500", check=True)
         # Brief link bounce after collection immediately resets OSPF on both veth endpoints
-        lab.exec(dev, f"ip link set {iface} down")
+        lab.exec(dev, f"ip link set {iface} down", check=True)
         time.sleep(0.5)
-        lab.exec(dev, f"ip link set {iface} up")
+        lab.exec(dev, f"ip link set {iface} up", check=True)
 
     def build_ground_truth_evidence(
         self, available_ids: set[str], real_log_ids_by_device: dict[str, list[str]]
@@ -320,7 +324,7 @@ class OspfMtuMismatchInjector(FaultInjector):
         primary = [f"iface:{dev}:{iface}", f"ospf_if:{dev}:{iface}"]
         supporting = (
             real_log_ids_by_device.get(dev, [])[:8]
-            + [eid for eid in available_ids if eid.startswith(f"ospf_nbr:{dev}:") or eid.startswith("probe:")]
+            + [eid for eid in available_ids if eid.startswith((f"ospf_nbr:{dev}:", "probe:"))]
         )
         return {
             "required_groups": _filter_groups([primary], available_ids),
@@ -389,6 +393,7 @@ class OspfTimerMismatchInjector(FaultInjector):
                 "ip ospf hello-interval 10",
                 "ip ospf dead-interval 40",
             ],
+            check=True,
         )
 
     def build_ground_truth_evidence(
@@ -400,7 +405,7 @@ class OspfTimerMismatchInjector(FaultInjector):
         primary = [f"ospf_if:{dev}:{iface}"]
         supporting = (
             real_log_ids_by_device.get(dev, [])[:8]
-            + [eid for eid in available_ids if eid.startswith(f"ospf_nbr:{dev}:") or eid.startswith("probe:")]
+            + [eid for eid in available_ids if eid.startswith((f"ospf_nbr:{dev}:", "probe:"))]
         )
         return {
             "required_groups": _filter_groups([primary], available_ids),
@@ -481,6 +486,7 @@ class BgpNeighborMisconfigInjector(FaultInjector):
                 "address-family ipv4 unicast",
                 f"neighbor {info['peer_ip']} activate",
             ],
+            check=True,
         )
 
     def build_ground_truth_evidence(
@@ -491,7 +497,7 @@ class BgpNeighborMisconfigInjector(FaultInjector):
         primary = [f"bgp:{dev}:{peer_ip}", f"bgp:{dev}:summary"]
         supporting = (
             real_log_ids_by_device.get(dev, [])[:8]
-            + [eid for eid in available_ids if eid.startswith("bgp:") or eid.startswith("probe:ping:")]
+            + [eid for eid in available_ids if eid.startswith(("bgp:", "probe:ping:"))]
         )
         return {
             "required_groups": _filter_groups([primary], available_ids),
@@ -543,7 +549,7 @@ class BgpTcpBlockedInjector(FaultInjector):
 
     def revert(self, lab: LabExecutor) -> None:
         dev = self.spec.root_cause_node
-        lab.exec(dev, "iptables -F")
+        lab.exec(dev, "iptables -F", check=True)
 
     def build_ground_truth_evidence(
         self, available_ids: set[str], real_log_ids_by_device: dict[str, list[str]]
@@ -557,7 +563,7 @@ class BgpTcpBlockedInjector(FaultInjector):
         ]
         supporting = (
             real_log_ids_by_device.get(dev, [])[:8]
-            + [eid for eid in available_ids if eid.startswith("bgp:") or eid.startswith("probe:ping:")]
+            + [eid for eid in available_ids if eid.startswith(("bgp:", "probe:ping:"))]
         )
         return {
             "required_groups": _filter_groups(groups, available_ids),
@@ -598,7 +604,7 @@ class AclBlockTrafficInjector(FaultInjector):
 
     def revert(self, lab: LabExecutor) -> None:
         dev = self.spec.root_cause_node
-        lab.exec(dev, "iptables -F")
+        lab.exec(dev, "iptables -F", check=True)
 
     def build_ground_truth_evidence(
         self, available_ids: set[str], real_log_ids_by_device: dict[str, list[str]]

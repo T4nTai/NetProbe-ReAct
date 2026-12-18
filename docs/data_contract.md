@@ -20,7 +20,7 @@ data/
 │       ├── topology.clab.yml           # [Agent ĐƯỢC đọc] Topology của lab (MTU=1500 trên mọi link)
 │       ├── probes.json                 # [Agent ĐƯỢC đọc] Kết quả ping/traceroute mọi cặp host
 │       ├── logs/
-│       │   ├── N0.jsonl                # [Agent ĐƯỢC đọc] Mức nhiễu N0 (≈ 50 dòng)
+│       │   ├── N0.jsonl                # [Agent ĐƯỢC đọc] N0 (v3 ≥ 50, bộ sinh mới 200 dòng)
 │       │   ├── N1.jsonl                # [Agent ĐƯỢC đọc] Mức nhiễu N1 (≈ 500 dòng)
 │       │   └── N2.jsonl                # [Agent ĐƯỢC đọc] Mức nhiễu N2 (≈ 5.000 dòng)
 │       ├── snapshots/                  # [Agent ĐƯỢC đọc qua 10 tool]
@@ -41,6 +41,9 @@ data/
 > 1. `ReplayBackend` và mọi baseline (`H0, B0, B1, B1-log, A2, E1, E2`) **tuyệt đối không được phép truy cập `label.json`**.
 > 2. Cùng một incident dùng chung `alert.json`, `probes.json`, `snapshots/` cho cả 3 mức nhiễu `N0`, `N1`, `N2` (chỉ đổi file `logs/{noise_level}.jsonl`).
 > 3. Dòng log nhiễu phải có định dạng `evidence_id`, timestamp, device và daemon **không thể phân biệt** với log thật (không gắn nhãn `"noise"` trong `logs/N*.jsonl`).
+> 4. ID bốn chữ số trong các ví dụ thuộc archive v3. Pipeline mới dùng `inc_` hoặc
+> `smoke_` kèm 32 chữ số hex ngẫu nhiên. Thứ tự thu thập và index theo ID.
+> Chỉ pipeline và evaluator dùng ánh xạ với `scenario_key` trong nhãn riêng.
 
 ---
 
@@ -110,18 +113,41 @@ Mọi bản ghi mà 10 tool trả về đều phải mang một `evidence_id` du
 }
 ```
 - `symptom_type` ∈ `["connectivity_loss", "external_unreachable", "suboptimal_routing", "degraded_or_alarm"]`.
-- Với `no_fault`, dùng `symptom_type = "degraded_or_alarm"` và mô tả cảnh báo mơ hồ từ hệ thống giám sát (vd: *"Monitoring raised a transient reachability warning between h1 and h2; verify if a fault is active"*) để không làm lộ nhãn `no_fault`.
+- Bộ sinh cảnh báo mới dùng kết quả ping và traceroute. Khi không đo được mất gói
+  hoặc đường đi dài hơn dự kiến, mọi kịch bản đều nhận cùng yêu cầu kiểm tra
+  `degraded_or_alarm`, với `affected_hosts` và `observations` rỗng. Cửa sổ log dài
+  180 giây, kết thúc tại thời điểm cảnh báo, độc lập với thời gian chờ hội tụ.
+- Khi benchmark, `ctx.alert` chỉ chứa `severity`, `symptom_type`, `affected_hosts`,
+  `summary` và `observations`. Runner chuẩn hóa cả các mẫu `degraded_or_alarm` cũ.
+  `ctx.incident_id` là mã tạm của phiên, `ctx.incident_dir` để trống. ID lưu trong
+  `PredictionRecord` và manifest vẫn khớp thư mục gốc.
 
 ---
 
 ### 4.2 `logs/{N0|N1|N2}.jsonl` (Mỗi dòng là một JSON object, sắp xếp tăng dần theo `timestamp`)
 ```json
-{"evidence_id": "log:r1:000018", "timestamp": "2026-11-25T10:15:12.402Z", "device": "r1", "source": "frr", "daemon": "ospfd", "severity": "notice", "message": "AdjChg: Nbr 10.255.0.2 on eth1:10.0.123.1: Full -> Deleted (InactivityTimer)"}
-{"evidence_id": "log:sw1:000004", "timestamp": "2026-11-25T10:14:32.110Z", "device": "sw1", "source": "ip_monitor", "daemon": "kernel", "severity": "warning", "message": "4: eth2@if18: <BROADCAST,MULTICAST> mtu 1500 master br0 state DOWN"}
+{"evidence_id": "log:sw1:000004", "timestamp": "2026-11-25T10:14:32.110Z", "device": "sw1", "source": "ip_monitor", "daemon": "kernel", "severity": "warning", "message": "eth2: <BROADCAST,MULTICAST> mtu 1500 master br0 state DOWN"}
+{"evidence_id": "log:r1:000018", "timestamp": "2026-11-25T10:15:12.402Z", "device": "r1", "source": "frr", "daemon": "ospfd", "severity": "notice", "message": "[Y05P2-YJVXY] AdjChg: Nbr 10.255.0.2 on eth1:10.0.123.1: Full -> Deleted (InactivityTimer)"}
 ```
-- `source` ∈ `["frr", "ip_monitor"]` (log nhiễu dùng đúng cùng tập `source` và cùng định dạng mã FRR `[XXXXX-XXXXX]` như log thật, không tách được bằng regex)
+- `source` ∈ `["frr", "ip_monitor"]`. Các dòng FRR có mã `[XXXXX-XXXXX]` theo loại sự kiện.
 - `daemon` ∈ `["ospfd", "bgpd", "zebra", "kernel"]`
 - `severity` ∈ `["debug", "info", "notice", "warning", "error", "critical"]`
+
+Bộ sinh nhiễu phiên bản 4 dùng **200, 500 và 5.000 dòng** cho N0, N1 và N2.
+Mọi mức đều giữ toàn bộ sự kiện thu thập được. Nếu số sự kiện vượt 200, pipeline
+báo lỗi và loại ca khỏi index. Mỗi ID chỉ xuất hiện một lần trong một mức. Khi
+chuyển từ N0 sang N1 rồi N2, các bản ghi đã có phải được giữ nguyên cả ID lẫn nội dung.
+Mọi thời điểm phải nằm trong cửa sổ của alert. Riêng archive v3 có số dòng tối thiểu
+50, 500 và 5.000, với cửa sổ sinh nhiễu dài tối thiểu 60 giây kể từ `window_start`.
+
+Log nền mô phỏng cả quá trình hội tụ và các cặp gián đoạn rồi phục hồi. Log thu thập
+và log nền dùng chung cách chuẩn hóa thông báo, bỏ chỉ số veth và tên phụ Containerlab.
+Nội dung một dòng có thể xuất hiện ở cả hai nguồn. Để đánh giá sự cố còn tồn tại,
+cần đối chiếu diễn biến theo thời gian với snapshot và probe.
+
+QA và Replay kiểm tra schema của alert, probe, snapshot và log. Trường thừa, kể cả
+trong bản ghi lồng nhau, và các dấu hiệu nhãn riêng đều bị từ chối. Replay trả lỗi
+qua phiên tool khi dữ liệu không hợp lệ và không chuyển tiếp giá trị bị từ chối.
 
 ---
 
@@ -282,6 +308,10 @@ Metadata của dataset v3 có thêm `noise_generator_version: 3`. Trường này
 dành cho evaluator và giúp pipeline `--resume` xác định phiên bản nhiễu. Các bộ dữ liệu cũ
 có thể thiếu trường này. Nhiễu nền được sinh từ seed và thông tin lab, độc lập với nhãn
 `root_cause_node` và `fault_type`.
+
+Các lần sinh mới ghi thêm `alert_generator_version` và `noise_seed` trong metadata
+riêng của nhãn. Seed nhiễu được chọn ngẫu nhiên, độc lập với thứ tự danh mục kịch bản.
+QA tái tạo cảnh báo từ probe để kiểm tra nội dung và cửa sổ thời gian.
 
 ---
 

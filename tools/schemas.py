@@ -371,6 +371,8 @@ class LabelMetadata(_InputModel):
     region: Region
     real_log_count: int | None = None
     noise_generator_version: int | None = None
+    noise_seed: int | None = None
+    alert_generator_version: int | None = None
 
 
 class Label(_InputModel):

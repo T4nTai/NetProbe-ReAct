@@ -10,7 +10,6 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
 
 LAB_PREFIX = os.getenv("CLAB_CONTAINER_PREFIX", "clab-b2-net-rca")
 
@@ -99,7 +98,9 @@ class LabExecutor:
             )
         return res
 
-    def vtysh(self, node: str, commands: list[str] | str, timeout: int = 15, check: bool = False) -> CmdResult:
+    def vtysh(
+        self, node: str, commands: list[str] | str, timeout: int = 15, check: bool = False
+    ) -> CmdResult:
         if isinstance(commands, str):
             commands = [commands]
         args = ["vtysh"]
@@ -109,14 +110,25 @@ class LabExecutor:
 
     def clear_frr_logs(self) -> None:
         for r in ROUTERS:
-            self.exec(r, "truncate -s 0 /var/log/frr/frr.log 2>/dev/null || true")
+            self.exec(
+                r,
+                'file=/var/log/frr/frr.log; test -f "$file" && '
+                'truncate -s 0 "$file" && test -f "$file" && test ! -s "$file"',
+                check=True,
+            )
 
     def flush_all_acls(self) -> None:
         for dev in ACL_DEVICES:
             self.exec(
                 dev,
-                "iptables -F && iptables -P INPUT ACCEPT && iptables -P FORWARD ACCEPT && iptables -P OUTPUT ACCEPT",
+                "iptables -F && iptables -P INPUT ACCEPT && iptables -P FORWARD ACCEPT "
+                "&& iptables -P OUTPUT ACCEPT",
+                check=True,
             )
+            rules = self.exec(dev, ["iptables", "-S"], check=True).stdout.splitlines()
+            expected = {"-P INPUT ACCEPT", "-P FORWARD ACCEPT", "-P OUTPUT ACCEPT"}
+            if set(rules) != expected:
+                raise RuntimeError(f"Unexpected ACL state after cleanup on {dev}")
 
     def check_healthy(self) -> tuple[bool, str]:
         """Verify OSPF Full neighbors, eBGP Established, and full-mesh host ping."""
@@ -135,7 +147,7 @@ class LabExecutor:
 
         # Verify external route propagated to r2 and internal route to isp
         r2_ext = self.vtysh("r2", "show ip route 203.0.113.0/24")
-        if "203.0.113.0/24" not in r2_ext.stdout:
+        if r2_ext.returncode != 0 or "203.0.113.0/24" not in r2_ext.stdout:
             return False, "r2 missing external route 203.0.113.0/24"
 
         # Quick ping check across key pairs

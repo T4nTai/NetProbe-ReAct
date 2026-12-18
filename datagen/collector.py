@@ -60,7 +60,10 @@ class RawLogEntry:
 def _parse_ping(src: str, dst: str, dst_ip: str, raw: str) -> dict[str, Any]:
     avg_rtt: float | None = None
 
-    m = re.search(r"(\d+)\s+packets transmitted,\s+(\d+)\s+(?:packets\s+)?received.*?([\d.]+)%\s+packet loss", raw)
+    m = re.search(
+        r"(\d+)\s+packets transmitted,\s+(\d+)\s+(?:packets\s+)?received.*?([\d.]+)%\s+packet loss",
+        raw,
+    )
     if not m:
         raise TelemetryError(f"{src}: ping to {dst} returned no packet statistics")
     tx, rx, loss = int(m.group(1)), int(m.group(2)), float(m.group(3))
@@ -153,7 +156,9 @@ def collect_probes(lab: LabExecutor) -> dict[str, Any]:
 def _collect_interfaces(lab: LabExecutor, device: str, ts: str) -> dict[str, Any]:
     res = lab.exec(device, ["ip", "-s", "-j", "link"], timeout=10)
     raw_ifaces = _read_json(res, device, "ip -s -j link", list)
-    if not raw_ifaces or any(not isinstance(item, dict) or not item.get("ifname") for item in raw_ifaces):
+    if not raw_ifaces or any(
+        not isinstance(item, dict) or not item.get("ifname") for item in raw_ifaces
+    ):
         raise TelemetryError(f"{device}: ip link returned no usable interface list")
     parsed: list[dict[str, Any]] = []
     for item in raw_ifaces:
@@ -428,9 +433,10 @@ def _parse_frr_log_line(device: str, line: str) -> RawLogEntry | None:
     line = line.strip()
     if not line:
         return None
-    # Example: 2026/11/25 02:12:45.123 warnings: OSPF: [XYZ] ... OR 2026/11/25 02:12:45.123 OSPF: ...
+    # FRR severity before the daemon name is optional.
     m = re.match(
-        r"^(\d{4})/(\d{2})/(\d{2})\s+(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+(?:(\w+):\s+)?(OSPF|BGP|ZEBRA|ospfd|bgpd|zebra)[^:]*:\s*(.*)$",
+        r"^(\d{4})/(\d{2})/(\d{2})\s+(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+"
+        r"(?:(\w+):\s+)?(OSPF|BGP|ZEBRA|STATIC|MGMTD)[^:]*:\s*(.*)$",
         line,
         flags=re.IGNORECASE,
     )
@@ -462,6 +468,9 @@ def _parse_frr_log_line(device: str, line: str) -> RawLogEntry | None:
             else "zebra"
         )
         msg = m.group(7).strip()
+        # Keep the original component in the message within the existing daemon schema.
+        if raw_daemon in ("static", "mgmtd"):
+            msg = f"{m.group(6)}: {msg}"
         return RawLogEntry(
             timestamp=ts,
             device=device,

@@ -1,0 +1,54 @@
+{
+  "dataset_version": 4,
+  "noise_generator_version": 4,
+  "alert_generator_version": 2,
+  "generated_on": "Ubuntu Containerlab",
+  "started_at_utc": "2026-12-18T14:45:34Z",
+  "finished_at_utc": "2026-12-18T15:39:53.113397+00:00",
+  "source_bundle_sha256": "dd94ade796258117cc9c365bc2179d9a8f17b55948970aefcc946ddcf3e0f4a1",
+  "topology_sha256": "c8bda3bade57225fc8677af57b1e2296a16403dda50471a5d020cd4a8bb04931",
+  "incident_counts": {
+    "dev": 36,
+    "test": 81
+  },
+  "fault_counts": {
+    "dev": {
+      "ospf_timer_mismatch": 4,
+      "no_fault": 4,
+      "bgp_tcp_blocked": 4,
+      "link_down_local": 4,
+      "bgp_neighbor_misconfig": 4,
+      "ospf_cost_misconfig": 4,
+      "ospf_mtu_mismatch": 4,
+      "link_down_remote": 4,
+      "acl_block_traffic": 4
+    },
+    "test": {
+      "ospf_mtu_mismatch": 9,
+      "no_fault": 9,
+      "bgp_neighbor_misconfig": 9,
+      "ospf_timer_mismatch": 9,
+      "acl_block_traffic": 9,
+      "ospf_cost_misconfig": 9,
+      "link_down_remote": 9,
+      "link_down_local": 9,
+      "bgp_tcp_blocked": 9
+    }
+  },
+  "logs_per_incident": {
+    "N0": 200,
+    "N1": 500,
+    "N2": 5000
+  },
+  "qa_errors": 0,
+  "dev_test_config_overlap": 0,
+  "unique_incident_ids": 117,
+  "unique_noise_seeds": 117,
+  "lab_healthy_after_generation": true,
+  "lab_images": [
+    "b2-node:latest sha256:28f85cc823556d339d795c3e78ff65967f196795f761375d10f2b9b63884519e",
+    "b2-frr:latest sha256:3ad74f67473f5312d78b051ad1254076fb152cb957a5d91ee66915b0cd67dc23"
+  ],
+  "archive_file_count": 5035,
+  "archive_sha256": "b3a30b646211c053d41d3a4c5aac50c0f454dcc89fd05c9eb33a746fab75a361"
+}

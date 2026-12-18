@@ -66,8 +66,19 @@ def _context(inc_dir: Path, noise: str = "N1") -> IncidentContext:
     return IncidentContext(inc_dir.name, noise, session.backend.get_alert(), session, inc_dir)
 
 
-def test_h0_on_synthetic_incident(incident: Path) -> None:  # noqa: F811
-    ctx = _context(incident)
+@pytest.fixture
+def controlled_logs(incident: Path) -> Path:  # noqa: F811
+    """Isolate H0 rules from randomly sampled, self-recovered interruptions."""
+    path = incident / "logs/N1.jsonl"
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    event = next(r for r in rows if r["message"].endswith("Full -> Deleted"))
+    routine = next(r for r in rows if "SPF calculation completed" in r["message"])
+    path.write_text(json.dumps(routine) + "\n" + json.dumps(event) + "\n", encoding="utf-8")
+    return incident
+
+
+def test_h0_on_synthetic_incident(controlled_logs: Path) -> None:
+    ctx = _context(controlled_logs)
     out = HotDeviceBaseline().diagnose(ctx)
     diag = out.diagnosis
     assert diag.status == "diagnosed"
@@ -78,14 +89,11 @@ def test_h0_on_synthetic_incident(incident: Path) -> None:  # noqa: F811
     assert {e.evidence_id for e in diag.evidence} <= ctx.session.observed_evidence_ids
 
 
-def test_h0_reports_no_fault_without_anomalous_logs(incident: Path) -> None:  # noqa: F811
-    for level in ("N0", "N1", "N2"):
-        log = incident / "logs" / f"{level}.jsonl"
-        kept = [
-            line for line in log.read_text(encoding="utf-8").splitlines() if "Deleted" not in line
-        ]
-        log.write_text("\n".join(kept) + "\n", encoding="utf-8")
-    out = HotDeviceBaseline().diagnose(_context(incident))
+def test_h0_reports_no_fault_without_anomalous_logs(controlled_logs: Path) -> None:
+    log = controlled_logs / "logs/N1.jsonl"
+    routine, _ = log.read_text(encoding="utf-8").splitlines()
+    log.write_text(routine + "\n", encoding="utf-8")
+    out = HotDeviceBaseline().diagnose(_context(controlled_logs))
     assert out.diagnosis.status == "no_fault"
     assert out.diagnosis.fault_type == "no_fault"
 

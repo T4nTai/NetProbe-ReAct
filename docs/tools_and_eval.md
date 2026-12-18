@@ -11,6 +11,7 @@ Tài liệu cho phần `tools/` và `eval/`. Đặc tả gốc (10 tool, evidenc
 | `tools/replay_backend.py` | `ReplayBackend`: trả lời 10 tool từ một incident đã lưu (dùng khi đánh giá). |
 | `tools/live_backend.py` | `LiveBackend`: chạy lệnh thật qua `docker exec` trên lab (dùng khi demo). |
 | `tools/network_tools.py` | `ToolSession`: kiểm tra tham số, giới hạn 15 lần gọi, nhật ký gọi tool, `runtime_metrics`; adapter cho LangChain và DeepSeek/OpenAI. |
+| `baselines/e2_static_analyzer.py` | E2 kiểm tra cấu hình và trạng thái mạng theo thiết kế lab. |
 | `eval/evaluator.py` | Chấm `prediction.json` của mọi hệ thống trên cùng một quy trình. |
 
 ## 2. Thử tool bằng CLI
@@ -31,10 +32,11 @@ python -m tools.live_backend --self-test
 Mỗi incident dùng **một** `ToolSession` mới:
 
 ```python
+from datagen.alert_gen import diagnostic_alert
 from tools.network_tools import as_langchain_tools, make_session, openai_tool_specs
 
 session = make_session("replay", "data/dev/inc_0001", noise_level="N1")
-alert = session.backend.get_alert()                      # đầu vào của mọi hệ thống
+alert = diagnostic_alert(session.backend.get_alert())    # tương đương ctx.alert của runner
 
 # Cách 1 — gọi trực tiếp (baseline, hoặc DeepSeek function-calling với openai_tool_specs())
 out = session.call("get_ospf_neighbors", device="R1")    # tên thiết bị tự chuẩn hóa
@@ -93,3 +95,30 @@ Quy tắc chấm:
 - Tỉ lệ bằng chứng bịa kiểm tra cả `prediction.evidence` và `ruled_out[].evidence_ids`. Precision và recall dùng nhóm bằng chứng chính.
 - `escalate` được chấm như mọi câu trả lời khác và được đếm riêng.
 - `diagnosis_score_proxy` là trung bình 3 tầng NIKA, **chưa phải công thức NetOpsBench chính thức**. Cần đối chiếu paper trước khi đưa vào báo cáo.
+
+## 6. E2 — Phân tích tĩnh
+
+E2 là bộ quy tắc tự viết cho topology B2 với giả định mỗi incident có tối đa một lỗi.
+E2 dùng alert và snapshot qua `ToolSession`. Hệ thống không cần Batfish, LLM hay API key.
+
+```bash
+python -m eval.run_benchmark --system E2 --split dev --noise N0 N1 N2 --evaluate
+```
+
+- E2 đối chiếu MTU, cost, area, các bộ đếm thời gian và số láng giềng OSPF với thiết kế.
+  Nếu thiếu cổng hoặc mất láng giềng, E2 kiểm tra trạng thái link. Cờ `UP` kèm
+  `NO-CARRIER` giúp phân biệt đầu mất tín hiệu với đầu bị tắt.
+- E2 kiểm tra địa chỉ peer, ASN và trạng thái BGP ở R1 và ISP. Khi phiên bị mất,
+  E2 kiểm tra cổng và ACL TCP/179 trước khi quy nguyên nhân cho ACL.
+- E2 kiểm tra route đến các LAN tại R1 và chính sách FORWARD của các thiết bị chuyển
+  tiếp. Quy tắc ACL xét địa chỉ và giao thức theo mô hình lab. E2 không mô phỏng
+  đầy đủ thứ tự xử lý của các chuỗi iptables phức tạp.
+- Một lượt kiểm tra mạng khỏe dùng 15 lần gọi gồm 1 topology, 5 OSPF, 2 BGP, 1 bảng
+  định tuyến và 6 ACL. E2 dừng khi tìm thấy sai lệch đủ để kết luận. Khi hết ngân sách,
+  tool báo lỗi hoặc trạng thái bất thường chưa giải thích được, E2 trả `status=escalate`.
+  Schema dùng `fault_type=no_fault` khi chưa xác định được loại lỗi, nên cần xem cả
+  `status` để phân biệt với kết quả mạng khỏe.
+
+E2 bỏ qua log và không chạy ping hoặc traceroute. Cùng snapshot và alert sẽ cho cùng
+chẩn đoán ở N0/N1/N2. Các nhóm bằng chứng bắt buộc chứa riêng kết quả probe sẽ thiếu
+trong điểm recall, ngay cả khi E2 xác định đúng thiết bị và loại lỗi.

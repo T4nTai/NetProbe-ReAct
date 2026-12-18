@@ -23,7 +23,7 @@ from tools.network_tools import (
     make_session,
     openai_tool_specs,
 )
-from tools.replay_backend import ReplayBackend
+from tools.replay_backend import ReplayBackend, list_incidents
 from tools.schemas import PredictionRecord
 
 DEV_DIR = Path(__file__).resolve().parent.parent / "data" / "dev"
@@ -186,7 +186,9 @@ def test_langchain_tools_share_the_session(incident: Path) -> None:  # noqa: F81
     out = json.loads(tools["get_acl"].invoke({"device": "r1"}))
     assert out["chains"]["FORWARD"]["rules"][0]["evidence_id"] == "acl:r1:FORWARD:1"
     out = json.loads(
-        tools["search_logs"].invoke({"device": "r1", "daemon": "ospfd", "query": "Full -> Deleted"})
+        tools["search_logs"].invoke(
+            {"device": "r1", "daemon": "ospfd", "query": "Full -> Deleted$"}
+        )
     )
     assert out["returned"] == 1
     assert session.tool_calls == 2
@@ -209,8 +211,12 @@ def test_langchain_tools_share_the_session(incident: Path) -> None:  # noqa: F81
     ],
 )
 def test_langchain_validation_is_counted_by_session(
-    incident: Path, asynchronous: bool, name: str, arguments: Any, error: str | None
-) -> None:  # noqa: F811
+    incident: Path,  # noqa: F811
+    asynchronous: bool,
+    name: str,
+    arguments: Any,
+    error: str | None
+) -> None:
     pytest.importorskip("langchain_core")
     session = ToolSession(ReplayBackend(incident))
     tool = {t.name: t for t in as_langchain_tools(session)}[name]
@@ -256,7 +262,7 @@ def test_make_session_modes(incident: Path) -> None:  # noqa: F811
 
 @pytest.mark.skipif(not (DEV_DIR / "index.json").is_file(), reason="data/dev not extracted")
 def test_session_on_real_dev_incident() -> None:
-    session = make_session("replay", DEV_DIR / "inc_0001", "N2")
+    session = make_session("replay", list_incidents(DEV_DIR)[0], "N2")
     page = session.call("search_logs", device="r2", daemon="ospfd", limit=50)
     assert page["returned"] <= 50
     session.call("traceroute", src="h1", dst="h4")

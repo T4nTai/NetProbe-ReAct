@@ -1,3 +1,8 @@
+# Dashboard
+demo/frontend/node_modules/
+demo/frontend/dist/
+demo/frontend/test-results/
+
 # Python
 __pycache__/
 *.py[cod]
@@ -42,6 +47,7 @@ data/dev/*
 !data/dev/.gitkeep
 data/test/*
 !data/test/.gitkeep
+data/v4/
 data/raw/
 data/tmp/
 results/*
@@ -53,3 +59,5 @@ Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+
+AGENTS.md

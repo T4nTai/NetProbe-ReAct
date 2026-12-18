@@ -34,6 +34,7 @@ from tools.backend_base import (
     ToolBackend,
     extract_evidence_ids,
 )
+from tools.telemetry_validation import validate_log, validate_public
 
 # Must match tools/live_backend.py (kept local so Replay does not import docker tooling).
 VALID_DAEMONS: frozenset[str] = frozenset({"ospfd", "bgpd", "zebra", "kernel", "systemd"})
@@ -110,7 +111,9 @@ class ReplayBackend(ToolBackend):
             path = self._resolve_safe(relative)
             if not path.is_file():
                 return None
-            self._json_cache[relative] = json.loads(path.read_text(encoding="utf-8"))
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            validate_public(relative, payload)
+            self._json_cache[relative] = payload
         return self._json_cache[relative]
 
     def _load_logs(self) -> list[dict[str, Any]]:
@@ -119,7 +122,11 @@ class ReplayBackend(ToolBackend):
             records: list[dict[str, Any]] = []
             if path.is_file():
                 with path.open(encoding="utf-8") as fh:
-                    records = [json.loads(line) for line in fh if line.strip()]
+                    for line in fh:
+                        if line.strip():
+                            record = json.loads(line)
+                            validate_log(record)
+                            records.append(record)
             records.sort(key=lambda r: (r.get("timestamp", ""), r.get("evidence_id", "")))
             self._logs = records
         return self._logs

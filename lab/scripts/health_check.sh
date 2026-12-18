@@ -21,17 +21,23 @@ for n in "${NODES[@]}"; do
 done
 echo "[OK] All ${#NODES[@]} containers are running."
 
+declare -A EXPECTED_OSPF=( [r1]=4 [r2]=2 [r3]=2 [r4]=2 [r5]=2 )
+
 check_convergence() {
-    # Expect r1 to have 4 Full OSPF neighbors (r2, r3, r4, r5) and 1 Established BGP peer (172.16.0.2)
-    local ospf_full
-    ospf_full="$(docker exec "${PREFIX}-r1" vtysh -c "show ip ospf neighbor" 2>/dev/null | grep -c "Full/" || true)"
-    local bgp_est
-    bgp_est="$(docker exec "${PREFIX}-r1" vtysh -c "show bgp summary json" 2>/dev/null | grep -c '"state":"Established"' || true)"
+    # R1 can be ready while R2-R3 or R4-R5 is still loading.
+    local r ospf_full
+    for r in r1 r2 r3 r4 r5; do
+        ospf_full="$(docker exec "${PREFIX}-${r}" vtysh -c "show ip ospf neighbor" 2>/dev/null | grep -c "Full/" || true)"
+        [[ "$ospf_full" -eq "${EXPECTED_OSPF[$r]}" ]] || return 1
+    done
+    for r in r1 isp; do
+        docker exec "${PREFIX}-${r}" vtysh -c "show bgp summary json" 2>/dev/null | grep -E '"state"[[:space:]]*:[[:space:]]*"Established"' >/dev/null || return 1
+    done
     local ext_route_r2
     ext_route_r2="$(docker exec "${PREFIX}-r2" vtysh -c "show ip route 203.0.113.0/24" 2>/dev/null | grep -c "203.0.113.0/24" || true)"
     local int_route_isp
     int_route_isp="$(docker exec "${PREFIX}-isp" vtysh -c "show ip route 10.1.2.0/24" 2>/dev/null | grep -c "10.1.2.0/24" || true)"
-    [[ "$ospf_full" -ge 4 && "$bgp_est" -ge 1 && "$ext_route_r2" -ge 1 && "$int_route_isp" -ge 1 ]]
+    [[ "$ext_route_r2" -ge 1 && "$int_route_isp" -ge 1 ]]
 }
 
 if [[ "$WAIT_SECS" -gt 0 ]]; then
@@ -57,7 +63,6 @@ else
 fi
 
 echo "=== [3/6] Checking OSPF neighbor counts & BGP summary ==="
-declare -A EXPECTED_OSPF=( [r1]=4 [r2]=2 [r3]=2 [r4]=2 [r5]=2 )
 for r in r1 r2 r3 r4 r5; do
     cnt="$(docker exec "${PREFIX}-${r}" vtysh -c "show ip ospf neighbor" | grep -c "Full/" || true)"
     if [[ "$cnt" -ne "${EXPECTED_OSPF[$r]}" ]]; then
@@ -69,7 +74,7 @@ for r in r1 r2 r3 r4 r5; do
 done
 
 for r in r1 isp; do
-    est="$(docker exec "${PREFIX}-${r}" vtysh -c "show bgp summary json" | grep -c '"state":"Established"' || true)"
+    est="$(docker exec "${PREFIX}-${r}" vtysh -c "show bgp summary json" | grep -Ec '"state"[[:space:]]*:[[:space:]]*"Established"' || true)"
     if [[ "$est" -lt 1 ]]; then
         echo "[FAIL] ${r} eBGP peer not Established"
         docker exec "${PREFIX}-${r}" vtysh -c "show bgp summary"

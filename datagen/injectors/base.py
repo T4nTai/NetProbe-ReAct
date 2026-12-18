@@ -46,7 +46,6 @@ class ScenarioSpec:
     difficulty: str  # "easy" | "medium" | "hard"
     region: str  # "sw1_segment" | "triangle_r1_r4_r5" | "ebgp_r1_isp" | "none"
     params: dict[str, Any] = field(default_factory=dict)
-    variant_seed: int = 0
 
 
 class FaultInjector(ABC):
@@ -73,7 +72,7 @@ class FaultInjector(ABC):
         available_ids: set[str],
         real_log_ids_by_device: dict[str, list[str]],
     ) -> dict[str, Any]:
-        """Build `ground_truth_evidence` (`required_groups` & `supporting_ids`) filtered to existing IDs."""
+        """Build required and supporting evidence groups from existing IDs."""
 
     @abstractmethod
     def build_remediation_rubric(self) -> dict[str, Any]:

@@ -1,4 +1,4 @@
-"""Scenario catalog with strictly disjoint dev (36) and test (81) configurations across all 9 fault types."""
+"""Disjoint dev (36) and test (81) scenarios across all nine fault types."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from datagen.injectors.base import ScenarioSpec
 
 
 def get_smoke_scenarios() -> list[ScenarioSpec]:
-    """Exactly 1 representative scenario per fault type (9 total) for quick end-to-end validation."""
+    """One representative scenario per fault type for end-to-end validation."""
     return [
         ScenarioSpec(
             scenario_key="smoke_link_down_local_r4_eth3",
@@ -18,7 +18,6 @@ def get_smoke_scenarios() -> list[ScenarioSpec]:
             difficulty="easy",
             region="triangle_r1_r4_r5",
             params={"peer_node": "h2", "peer_iface": "eth1"},
-            variant_seed=101,
         ),
         ScenarioSpec(
             scenario_key="smoke_link_down_remote_sw1_eth2",
@@ -30,7 +29,6 @@ def get_smoke_scenarios() -> list[ScenarioSpec]:
             difficulty="hard",
             region="sw1_segment",
             params={},
-            variant_seed=102,
         ),
         ScenarioSpec(
             scenario_key="smoke_ospf_cost_r1_eth2",
@@ -42,7 +40,6 @@ def get_smoke_scenarios() -> list[ScenarioSpec]:
             difficulty="medium",
             region="triangle_r1_r4_r5",
             params={"bad_cost": 200, "probe_src": "h1", "probe_dst": "h2"},
-            variant_seed=103,
         ),
         ScenarioSpec(
             scenario_key="smoke_ospf_mtu_r4_eth1",
@@ -54,7 +51,6 @@ def get_smoke_scenarios() -> list[ScenarioSpec]:
             difficulty="medium",
             region="triangle_r1_r4_r5",
             params={"bad_mtu": 1400},
-            variant_seed=104,
         ),
         ScenarioSpec(
             scenario_key="smoke_ospf_timer_r5_eth2",
@@ -66,7 +62,6 @@ def get_smoke_scenarios() -> list[ScenarioSpec]:
             difficulty="medium",
             region="triangle_r1_r4_r5",
             params={"bad_hello": 5, "bad_dead": 20},
-            variant_seed=105,
         ),
         ScenarioSpec(
             scenario_key="smoke_bgp_misconfig_r1_wrong_as",
@@ -78,7 +73,6 @@ def get_smoke_scenarios() -> list[ScenarioSpec]:
             difficulty="easy",
             region="ebgp_r1_isp",
             params={"mode": "wrong_as", "bad_as": 65200},
-            variant_seed=106,
         ),
         ScenarioSpec(
             scenario_key="smoke_bgp_tcp_blocked_isp",
@@ -90,7 +84,6 @@ def get_smoke_scenarios() -> list[ScenarioSpec]:
             difficulty="hard",
             region="ebgp_r1_isp",
             params={"chain": "INPUT", "target": "DROP"},
-            variant_seed=107,
         ),
         ScenarioSpec(
             scenario_key="smoke_acl_block_r1_h1_to_h2",
@@ -108,7 +101,6 @@ def get_smoke_scenarios() -> list[ScenarioSpec]:
                 "probe_src": "h1",
                 "probe_dst": "h2",
             },
-            variant_seed=108,
         ),
         ScenarioSpec(
             scenario_key="smoke_no_fault",
@@ -119,8 +111,6 @@ def get_smoke_scenarios() -> list[ScenarioSpec]:
             observability="none",
             difficulty="medium",
             region="none",
-            params={"alarm_template": 0},
-            variant_seed=109,
         ),
     ]
 
@@ -137,29 +127,10 @@ def build_disjoint_dev_test_catalog() -> tuple[list[ScenarioSpec], list[Scenario
     - bgp_neighbor_misconfig: dev uses isp; test uses r1
     - bgp_tcp_blocked:       dev uses isp; test uses r1
     - acl_block_traffic:     dev uses {r2, r5}; test uses {r1, r4, isp}
-    - no_fault:              dev uses templates 0..3; test uses templates 4..12
+    - no_fault:              independent healthy captures, same alert rule as other cases
     """
     dev: list[ScenarioSpec] = []
     test: list[ScenarioSpec] = []
-    seed = 2000
-
-    def add(target: list[ScenarioSpec], spec: ScenarioSpec) -> None:
-        nonlocal seed
-        seed += 1
-        target.append(
-            ScenarioSpec(
-                scenario_key=spec.scenario_key,
-                fault_type=spec.fault_type,
-                root_cause_node=spec.root_cause_node,
-                root_cause_interface=spec.root_cause_interface,
-                location_type=spec.location_type,
-                observability=spec.observability,
-                difficulty=spec.difficulty,
-                region=spec.region,
-                params=spec.params,
-                variant_seed=seed,
-            )
-        )
 
     # 1. link_down_local — 4 dev / 9 test on 13 completely distinct router interfaces
     local_dev = [
@@ -180,17 +151,65 @@ def build_disjoint_dev_test_catalog() -> tuple[list[ScenarioSpec], list[Scenario
         ("r2", "eth1", "sw1", "eth2", "hard", "sw1_segment"),
     ]
     for idx, (dev_n, iface, pnode, piface, diff, reg) in enumerate(local_dev):
-        add(dev, ScenarioSpec(f"dev_ldl_{idx:02d}_{dev_n}_{iface}", "link_down_local", dev_n, iface, "local", "logged", diff, reg, {"peer_node": pnode, "peer_iface": piface}))
+        dev.append(
+            ScenarioSpec(
+                f"dev_ldl_{idx:02d}_{dev_n}_{iface}",
+                "link_down_local",
+                dev_n,
+                iface,
+                "local",
+                "logged",
+                diff,
+                reg,
+                {"peer_node": pnode, "peer_iface": piface},
+            )
+        )
     for idx, (dev_n, iface, pnode, piface, diff, reg) in enumerate(local_test):
-        add(test, ScenarioSpec(f"test_ldl_{idx:02d}_{dev_n}_{iface}", "link_down_local", dev_n, iface, "local", "logged", diff, reg, {"peer_node": pnode, "peer_iface": piface}))
+        test.append(
+            ScenarioSpec(
+                f"test_ldl_{idx:02d}_{dev_n}_{iface}",
+                "link_down_local",
+                dev_n,
+                iface,
+                "local",
+                "logged",
+                diff,
+                reg,
+                {"peer_node": pnode, "peer_iface": piface},
+            )
+        )
 
     # 2. link_down_remote — dev: sw1:{eth1, eth3} (4) | test: sw1:{eth2} (9)
     for idx, iface in enumerate(["eth1", "eth3", "eth1", "eth3"]):
-        add(dev, ScenarioSpec(f"dev_ldr_{idx:02d}_sw1_{iface}", "link_down_remote", "sw1", iface, "remote", "logged", "hard", "sw1_segment", {"variant": idx}))
+        dev.append(
+            ScenarioSpec(
+                f"dev_ldr_{idx:02d}_sw1_{iface}",
+                "link_down_remote",
+                "sw1",
+                iface,
+                "remote",
+                "logged",
+                "hard",
+                "sw1_segment",
+                {"variant": idx},
+            )
+        )
     for idx in range(9):
-        add(test, ScenarioSpec(f"test_ldr_{idx:02d}_sw1_eth2", "link_down_remote", "sw1", "eth2", "remote", "logged", "hard", "sw1_segment", {"variant": idx}))
+        test.append(
+            ScenarioSpec(
+                f"test_ldr_{idx:02d}_sw1_eth2",
+                "link_down_remote",
+                "sw1",
+                "eth2",
+                "remote",
+                "logged",
+                "hard",
+                "sw1_segment",
+                {"variant": idx},
+            )
+        )
 
-    # 3. ospf_cost_misconfig — dev: {r1:eth3, r5:eth2} (4) | test: {r1:eth2, r4:eth1, r5:eth1, r4:eth2} (9)
+    # 3. ospf_cost_misconfig
     cost_dev = [
         ("r1", "eth3", 100, "h1", "h3", "medium"),
         ("r1", "eth3", 400, "h1", "h3", "medium"),
@@ -209,11 +228,35 @@ def build_disjoint_dev_test_catalog() -> tuple[list[ScenarioSpec], list[Scenario
         ("r4", "eth2", 350, "h2", "h3", "medium"),
     ]
     for idx, (dev_n, iface, cost, psrc, pdst, diff) in enumerate(cost_dev):
-        add(dev, ScenarioSpec(f"dev_cost_{idx:02d}_{dev_n}_{iface}_c{cost}", "ospf_cost_misconfig", dev_n, iface, "local", "silent", diff, "triangle_r1_r4_r5", {"bad_cost": cost, "probe_src": psrc, "probe_dst": pdst}))
+        dev.append(
+            ScenarioSpec(
+                f"dev_cost_{idx:02d}_{dev_n}_{iface}_c{cost}",
+                "ospf_cost_misconfig",
+                dev_n,
+                iface,
+                "local",
+                "silent",
+                diff,
+                "triangle_r1_r4_r5",
+                {"bad_cost": cost, "probe_src": psrc, "probe_dst": pdst},
+            )
+        )
     for idx, (dev_n, iface, cost, psrc, pdst, diff) in enumerate(cost_test):
-        add(test, ScenarioSpec(f"test_cost_{idx:02d}_{dev_n}_{iface}_c{cost}", "ospf_cost_misconfig", dev_n, iface, "local", "silent", diff, "triangle_r1_r4_r5", {"bad_cost": cost, "probe_src": psrc, "probe_dst": pdst}))
+        test.append(
+            ScenarioSpec(
+                f"test_cost_{idx:02d}_{dev_n}_{iface}_c{cost}",
+                "ospf_cost_misconfig",
+                dev_n,
+                iface,
+                "local",
+                "silent",
+                diff,
+                "triangle_r1_r4_r5",
+                {"bad_cost": cost, "probe_src": psrc, "probe_dst": pdst},
+            )
+        )
 
-    # 4. ospf_mtu_mismatch — dev: {r1:eth3, r4:eth2, r3:eth1, r5:eth1} (4) | test: {r1:eth2, r4:eth1, r5:eth2, r2:eth1, r1:eth1} (9)
+    # 4. ospf_mtu_mismatch
     mtu_dev = [
         ("r1", "eth3", 1380, "medium", "triangle_r1_r4_r5"),
         ("r4", "eth2", 1450, "medium", "triangle_r1_r4_r5"),
@@ -232,11 +275,35 @@ def build_disjoint_dev_test_catalog() -> tuple[list[ScenarioSpec], list[Scenario
         ("r1", "eth1", 1400, "hard", "sw1_segment"),
     ]
     for idx, (dev_n, iface, mtu, diff, reg) in enumerate(mtu_dev):
-        add(dev, ScenarioSpec(f"dev_mtu_{idx:02d}_{dev_n}_{iface}_m{mtu}", "ospf_mtu_mismatch", dev_n, iface, "local", "logged", diff, reg, {"bad_mtu": mtu}))
+        dev.append(
+            ScenarioSpec(
+                f"dev_mtu_{idx:02d}_{dev_n}_{iface}_m{mtu}",
+                "ospf_mtu_mismatch",
+                dev_n,
+                iface,
+                "local",
+                "logged",
+                diff,
+                reg,
+                {"bad_mtu": mtu},
+            )
+        )
     for idx, (dev_n, iface, mtu, diff, reg) in enumerate(mtu_test):
-        add(test, ScenarioSpec(f"test_mtu_{idx:02d}_{dev_n}_{iface}_m{mtu}", "ospf_mtu_mismatch", dev_n, iface, "local", "logged", diff, reg, {"bad_mtu": mtu}))
+        test.append(
+            ScenarioSpec(
+                f"test_mtu_{idx:02d}_{dev_n}_{iface}_m{mtu}",
+                "ospf_mtu_mismatch",
+                dev_n,
+                iface,
+                "local",
+                "logged",
+                diff,
+                reg,
+                {"bad_mtu": mtu},
+            )
+        )
 
-    # 5. ospf_timer_mismatch — dev: {r1:eth3, r4:eth2, r3:eth1, r5:eth1} (4) | test: {r1:eth2, r4:eth1, r5:eth2, r2:eth1, r1:eth1} (9)
+    # 5. ospf_timer_mismatch
     timer_dev = [
         ("r1", "eth3", 3, 12, "medium", "triangle_r1_r4_r5"),
         ("r4", "eth2", 15, 60, "medium", "triangle_r1_r4_r5"),
@@ -255,9 +322,33 @@ def build_disjoint_dev_test_catalog() -> tuple[list[ScenarioSpec], list[Scenario
         ("r1", "eth1", 5, 20, "hard", "sw1_segment"),
     ]
     for idx, (dev_n, iface, h_int, d_int, diff, reg) in enumerate(timer_dev):
-        add(dev, ScenarioSpec(f"dev_timer_{idx:02d}_{dev_n}_{iface}_h{h_int}", "ospf_timer_mismatch", dev_n, iface, "local", "logged", diff, reg, {"bad_hello": h_int, "bad_dead": d_int}))
+        dev.append(
+            ScenarioSpec(
+                f"dev_timer_{idx:02d}_{dev_n}_{iface}_h{h_int}",
+                "ospf_timer_mismatch",
+                dev_n,
+                iface,
+                "local",
+                "logged",
+                diff,
+                reg,
+                {"bad_hello": h_int, "bad_dead": d_int},
+            )
+        )
     for idx, (dev_n, iface, h_int, d_int, diff, reg) in enumerate(timer_test):
-        add(test, ScenarioSpec(f"test_timer_{idx:02d}_{dev_n}_{iface}_h{h_int}", "ospf_timer_mismatch", dev_n, iface, "local", "logged", diff, reg, {"bad_hello": h_int, "bad_dead": d_int}))
+        test.append(
+            ScenarioSpec(
+                f"test_timer_{idx:02d}_{dev_n}_{iface}_h{h_int}",
+                "ospf_timer_mismatch",
+                dev_n,
+                iface,
+                "local",
+                "logged",
+                diff,
+                reg,
+                {"bad_hello": h_int, "bad_dead": d_int},
+            )
+        )
 
     # 6. bgp_neighbor_misconfig — dev: isp (4) | test: r1 (9)
     bgp_dev = [
@@ -279,10 +370,34 @@ def build_disjoint_dev_test_catalog() -> tuple[list[ScenarioSpec], list[Scenario
     ]
     for idx, (dev_n, iface, mode, bad_as, diff) in enumerate(bgp_dev):
         params = {"mode": mode} if mode == "neighbor_shutdown" else {"mode": mode, "bad_as": bad_as}
-        add(dev, ScenarioSpec(f"dev_bgp_{idx:02d}_{dev_n}_{mode}", "bgp_neighbor_misconfig", dev_n, iface, "local", "logged", diff, "ebgp_r1_isp", params))
+        dev.append(
+            ScenarioSpec(
+                f"dev_bgp_{idx:02d}_{dev_n}_{mode}",
+                "bgp_neighbor_misconfig",
+                dev_n,
+                iface,
+                "local",
+                "logged",
+                diff,
+                "ebgp_r1_isp",
+                params,
+            )
+        )
     for idx, (dev_n, iface, mode, bad_as, diff) in enumerate(bgp_test):
         params = {"mode": mode} if mode == "neighbor_shutdown" else {"mode": mode, "bad_as": bad_as}
-        add(test, ScenarioSpec(f"test_bgp_{idx:02d}_{dev_n}_{mode}", "bgp_neighbor_misconfig", dev_n, iface, "local", "logged", diff, "ebgp_r1_isp", params))
+        test.append(
+            ScenarioSpec(
+                f"test_bgp_{idx:02d}_{dev_n}_{mode}",
+                "bgp_neighbor_misconfig",
+                dev_n,
+                iface,
+                "local",
+                "logged",
+                diff,
+                "ebgp_r1_isp",
+                params,
+            )
+        )
 
     # 7. bgp_tcp_blocked — dev: isp (4) | test: r1 (9) across INPUT/OUTPUT and DROP/REJECT
     bgp_blk_dev = [
@@ -303,9 +418,33 @@ def build_disjoint_dev_test_catalog() -> tuple[list[ScenarioSpec], list[Scenario
         ("r1", "eth4", "INPUT", "DROP"),
     ]
     for idx, (dev_n, iface, ch, tgt) in enumerate(bgp_blk_dev):
-        add(dev, ScenarioSpec(f"dev_bgptcp_{idx:02d}_{dev_n}_{ch.lower()}_{tgt.lower()}", "bgp_tcp_blocked", dev_n, iface, "local", "logged", "hard", "ebgp_r1_isp", {"chain": ch, "target": tgt}))
+        dev.append(
+            ScenarioSpec(
+                f"dev_bgptcp_{idx:02d}_{dev_n}_{ch.lower()}_{tgt.lower()}",
+                "bgp_tcp_blocked",
+                dev_n,
+                iface,
+                "local",
+                "logged",
+                "hard",
+                "ebgp_r1_isp",
+                {"chain": ch, "target": tgt},
+            )
+        )
     for idx, (dev_n, iface, ch, tgt) in enumerate(bgp_blk_test):
-        add(test, ScenarioSpec(f"test_bgptcp_{idx:02d}_{dev_n}_{ch.lower()}_{tgt.lower()}", "bgp_tcp_blocked", dev_n, iface, "local", "logged", "hard", "ebgp_r1_isp", {"chain": ch, "target": tgt}))
+        test.append(
+            ScenarioSpec(
+                f"test_bgptcp_{idx:02d}_{dev_n}_{ch.lower()}_{tgt.lower()}",
+                "bgp_tcp_blocked",
+                dev_n,
+                iface,
+                "local",
+                "logged",
+                "hard",
+                "ebgp_r1_isp",
+                {"chain": ch, "target": tgt},
+            )
+        )
 
     # 8. acl_block_traffic — dev: {r2, r5} (4) | test: {r1, r4, isp} (9)
     acl_dev = [
@@ -326,15 +465,61 @@ def build_disjoint_dev_test_catalog() -> tuple[list[ScenarioSpec], list[Scenario
         ("isp", "10.1.5.0/24", "203.0.113.0/24", "icmp", "h3", "h4", "hard", "ebgp_r1_isp"),
     ]
     for idx, (dev_n, sc, dc, proto, psrc, pdst, diff, reg) in enumerate(acl_dev):
-        add(dev, ScenarioSpec(f"dev_acl_{idx:02d}_{dev_n}_{psrc}_to_{pdst}", "acl_block_traffic", dev_n, None, "local", "silent", diff, reg, {"src_cidr": sc, "dst_cidr": dc, "proto": proto, "probe_src": psrc, "probe_dst": pdst}))
+        dev.append(
+            ScenarioSpec(
+                f"dev_acl_{idx:02d}_{dev_n}_{psrc}_to_{pdst}",
+                "acl_block_traffic",
+                dev_n,
+                None,
+                "local",
+                "silent",
+                diff,
+                reg,
+                {
+                    "src_cidr": sc,
+                    "dst_cidr": dc,
+                    "proto": proto,
+                    "probe_src": psrc,
+                    "probe_dst": pdst,
+                },
+            )
+        )
     for idx, (dev_n, sc, dc, proto, psrc, pdst, diff, reg) in enumerate(acl_test):
-        add(test, ScenarioSpec(f"test_acl_{idx:02d}_{dev_n}_{psrc}_to_{pdst}", "acl_block_traffic", dev_n, None, "local", "silent", diff, reg, {"src_cidr": sc, "dst_cidr": dc, "proto": proto, "probe_src": psrc, "probe_dst": pdst}))
+        test.append(
+            ScenarioSpec(
+                f"test_acl_{idx:02d}_{dev_n}_{psrc}_to_{pdst}",
+                "acl_block_traffic",
+                dev_n,
+                None,
+                "local",
+                "silent",
+                diff,
+                reg,
+                {
+                    "src_cidr": sc,
+                    "dst_cidr": dc,
+                    "proto": proto,
+                    "probe_src": psrc,
+                    "probe_dst": pdst,
+                },
+            )
+        )
 
-    # 9. no_fault — dev: templates 0..3 (4) | test: templates 4..12 (9)
-    for idx in range(4):
-        add(dev, ScenarioSpec(f"dev_nofault_{idx:02d}", "no_fault", "none", None, "none", "none", "medium", "none", {"alarm_template": idx}))
-    for idx in range(9):
-        add(test, ScenarioSpec(f"test_nofault_{idx:02d}", "no_fault", "none", None, "none", "none", "medium", "none", {"alarm_template": idx + 4}))
+    # 9. Independent healthy captures. The scenario key is evaluator-only.
+    for split, target, count in (("dev", dev, 4), ("test", test, 9)):
+        for idx in range(count):
+            target.append(
+                ScenarioSpec(
+                    f"{split}_nofault_{idx:02d}",
+                    "no_fault",
+                    "none",
+                    None,
+                    "none",
+                    "none",
+                    "medium",
+                    "none",
+                )
+            )
 
     return dev, test
 

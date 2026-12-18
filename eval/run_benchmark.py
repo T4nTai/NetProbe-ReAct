@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import secrets
 import sys
 import time
 import traceback
@@ -30,6 +31,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from baselines.base import SYSTEM_FACTORIES, DiagnosisSystem, IncidentContext, get_system
+from datagen.alert_gen import diagnostic_alert
 from tools.network_tools import make_session
 from tools.replay_backend import list_incidents
 from tools.schemas import NOISE_LEVELS, RUN_MANIFEST_FILENAME, BenchmarkRun, PredictionRecord
@@ -67,11 +69,11 @@ def run_incident(
     """Diagnose one incident and build its prediction record (raises if the system crashes)."""
     session = make_session("replay", incident_dir, noise_level)
     ctx = IncidentContext(
-        incident_id=incident_dir.name,
+        # The original ID is a routing key only. Legacy IDs encode the fault group.
+        incident_id=f"inc_{secrets.token_hex(16)}",
         noise_level=noise_level,
-        alert=session.backend.get_alert(),
+        alert=diagnostic_alert(session.backend.get_alert()),
         session=session,
-        incident_dir=incident_dir,
     )
     start = time.perf_counter()
     output = system.diagnose(ctx)
@@ -117,6 +119,9 @@ def run_benchmark(
         incidents = [p for p in incidents if p.name in wanted]
     if not incidents:
         raise ValueError(f"No incidents selected in {split_dir}")
+    # Numeric legacy IDs are grouped by fault. Hide their positions as well as the IDs.
+    if any(path.name.rpartition("_")[2].isdecimal() for path in incidents):
+        secrets.SystemRandom().shuffle(incidents)
 
     run_dirs = {}
     for noise in dict.fromkeys(noise_levels):
@@ -130,7 +135,9 @@ def run_benchmark(
                 run_id=run_id,
                 incident_ids=[path.name for path in incidents],
             )
-            _write_atomic(run_dir / RUN_MANIFEST_FILENAME, manifest.model_dump_json(indent=2) + "\n")
+            _write_atomic(
+                run_dir / RUN_MANIFEST_FILENAME, manifest.model_dump_json(indent=2) + "\n"
+            )
             run_dirs[noise, run_id] = run_dir
 
     summary = RunSummary()

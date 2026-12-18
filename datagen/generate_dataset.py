@@ -1,19 +1,19 @@
-"""CLI for generating network RCA incidents with label-independent v3 noise."""
+"""CLI for generating network RCA incidents with label-independent background logs."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import secrets
 import shutil
 import subprocess
 import sys
 import time
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from datagen.alert_gen import generate_alert
+from datagen.alert_gen import ALERT_GENERATOR_VERSION, generate_alert
 from datagen.collector import (
     collect_probes,
     collect_raw_logs,
@@ -24,7 +24,7 @@ from datagen.injectors.base import ScenarioSpec
 from datagen.injectors.faults import make_injector
 from datagen.lab_exec import LabExecutor, LinkMonitorSession, utc_now_iso
 from datagen.noise_gen import NOISE_GENERATOR_VERSION, build_noise_levels
-from datagen.qa import validate_incident, validate_split_disjointness
+from datagen.qa import is_opaque_id, validate_incident, validate_split_disjointness
 from datagen.scenarios import build_disjoint_dev_test_catalog, get_smoke_scenarios
 
 
@@ -40,17 +40,76 @@ def _write_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
-def _can_resume(incident_dir: Path) -> bool:
+def _plan(root: Path, split: str, specs: list[ScenarioSpec]) -> list[tuple[str, ScenarioSpec]]:
+    """Recover published IDs even if interrupted before index.json was written.
+
+    Sort random IDs before capture so directory order, timestamps and index order
+    do not follow the fault-grouped catalog. Only datagen reads the saved mapping.
+    """
+    prefix = "smoke" if split == "smoke" else "inc"
+    catalog = {s.scenario_key: s for s in specs}
+    if len(catalog) != len(specs):
+        raise ValueError(f"Duplicate scenario keys in {split}")
+    saved: dict[str, str] = {}
+    for directory in root.glob(f"{prefix}_*"):
+        if not directory.is_dir():
+            continue
+        if not is_opaque_id(directory.name, split):
+            raise ValueError(f"Legacy incident in {root}. Use --out with a fresh directory.")
+        label = json.loads((directory / "label.json").read_text(encoding="utf-8"))
+        key = label.get("scenario_key")
+        if (
+            key not in catalog
+            or key in saved
+            or label.get("split") != split
+            or label.get("incident_id") != directory.name
+        ):
+            raise ValueError(f"Ambiguous scenario mapping in {directory}. Use a fresh --out.")
+        saved[key] = directory.name
+
+    used = set(saved.values())
+    for key in catalog:
+        if key not in saved:
+            incident_id = f"{prefix}_{secrets.token_hex(16)}"
+            if incident_id in used:
+                raise ValueError("Random incident ID collision. Retry generation.")
+            saved[key] = incident_id
+            used.add(incident_id)
+    return sorted((saved[key], spec) for key, spec in catalog.items())
+
+
+def _can_resume(incident_dir: Path, spec: ScenarioSpec, split: str) -> bool:
     if not incident_dir.is_dir():
         return False
     try:
         label = json.loads((incident_dir / "label.json").read_text(encoding="utf-8"))
         return (
-            label["metadata"].get("noise_generator_version") == NOISE_GENERATOR_VERSION
+            label.get("incident_id") == incident_dir.name
+            and label.get("split") == split
+            and label.get("scenario_key") == spec.scenario_key
+            and label.get("fault_type") == spec.fault_type
+            and label.get("root_cause_node") == spec.root_cause_node
+            and label.get("root_cause_interface") == spec.root_cause_interface
+            and label["metadata"].get("noise_generator_version") == NOISE_GENERATOR_VERSION
+            and label["metadata"].get("alert_generator_version") == ALERT_GENERATOR_VERSION
             and not validate_incident(incident_dir)
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
+
+
+def _prepare_capture(lab: LabExecutor) -> None:
+    lab.flush_all_acls()
+    ok, reason = lab.check_healthy()
+    if not ok:
+        raise RuntimeError(f"Unhealthy lab: {reason}")
+    lab.clear_frr_logs()
+
+
+def _reset_and_verify(lab: LabExecutor) -> None:
+    # If the clean baseline cannot be confirmed, abort the entire run.
+    lab.hard_reset_lab()
+    _prepare_capture(lab)
 
 
 def generate_one_incident(
@@ -63,20 +122,19 @@ def generate_one_incident(
 ) -> list[str]:
     """Capture a confirmed incident and publish it after recovery and QA."""
     t0 = time.monotonic()
-    print(f"\n[{incident_id}] ({split}) {spec.scenario_key} [{spec.fault_type} @ {spec.root_cause_node}]")
+    print(
+        f"\n[{incident_id}] ({split}) {spec.scenario_key} "
+        f"[{spec.fault_type} @ {spec.root_cause_node}]"
+    )
 
     # 1. Ensure lab starts completely healthy
-    ok, reason = lab.check_healthy()
-    if not ok:
-        print(f"  [!] Lab not healthy before injection ({reason}). Running hard reset...")
-        lab.hard_reset_lab()
-
-    lab.flush_all_acls()
-    lab.clear_frr_logs()
+    try:
+        _prepare_capture(lab)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        print(f"  [!] Preflight failed ({exc}). Resetting and verifying lab...")
+        _reset_and_verify(lab)
 
     injector = make_injector(spec)
-    window_start_dt = datetime.now(timezone.utc) - timedelta(seconds=15)
-    window_start = window_start_dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
     monitor = LinkMonitorSession(prefix=lab.prefix)
     monitor_stopped = False
@@ -98,28 +156,19 @@ def generate_one_incident(
         monitor_stopped = True
         raw_logs = collect_raw_logs(lab, monitor_events)
 
-        alert_ts = utc_now_iso()
-        window_end_dt = datetime.now(timezone.utc) + timedelta(seconds=15)
-        window_end = window_end_dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        alert = generate_alert(incident_id, probes, utc_now_iso())
 
         # 4. Build N0 / N1 / N2 logs with consistent, regex-resistant evidence IDs
+        # Sequential catalog seeds would still fingerprint the original scenario order.
+        noise_seed = secrets.randbits(64)
         noise_levels, real_log_ids_by_device = build_noise_levels(
             raw_logs=raw_logs,
-            window_start=window_start,
-            window_end=window_end,
-            seed=spec.variant_seed,
+            window_start=alert["window_start"],
+            window_end=alert["window_end"],
+            seed=noise_seed,
         )
 
-        # 5. Build alert.json & label.json
-        alert = generate_alert(
-            incident_id=incident_id,
-            spec=spec,
-            probes=probes,
-            window_start=window_start,
-            window_end=window_end,
-            alert_timestamp=alert_ts,
-        )
-
+        # 5. Build the evaluator-only label.
         available_ids = extract_snapshot_evidence_ids(probes, snapshots) | {
             r["evidence_id"] for r in noise_levels["N0"]
         }
@@ -141,12 +190,14 @@ def generate_one_incident(
                 "region": spec.region,
                 "real_log_count": len(raw_logs),
                 "noise_generator_version": NOISE_GENERATOR_VERSION,
+                "noise_seed": noise_seed,
+                "alert_generator_version": ALERT_GENERATOR_VERSION,
             },
             "ground_truth_evidence": gt_evidence,
             "remediation_rubric": rubric,
         }
 
-    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as exc:
         capture_error = f"{type(exc).__name__}: {exc}"
     finally:
         if not monitor_stopped:
@@ -154,20 +205,20 @@ def generate_one_incident(
                 monitor.stop()
             except Exception as exc:
                 capture_error = capture_error or f"Link monitor cleanup failed: {exc}"
-        cleanup_failed = False
         if injection_started:
             try:
                 injector.revert(lab)
                 lab.flush_all_acls()
+                if spec.fault_type == "no_fault":
+                    healthy, _ = lab.check_healthy()
+                else:
+                    healthy = lab.wait_healthy(timeout=45, poll=2.0)
+                if not healthy:
+                    raise RuntimeError("Lab health check failed after revert")
             except Exception as exc:
-                cleanup_failed = True
-                print(f"  [!] Revert error: {exc}")
-        if cleanup_failed or (
-            injection_started and spec.fault_type != "no_fault"
-            and not lab.wait_healthy(timeout=45, poll=2.0)
-        ):
-            print("  [!] Soft recovery failed. Triggering hard reset...")
-            lab.hard_reset_lab()
+                capture_error = capture_error or f"Lab recovery failed: {exc}"
+                print(f"  [!] Recovery failed ({exc}). Resetting and verifying lab...")
+                _reset_and_verify(lab)
 
     if capture_error is not None:
         print(f"  -> FAIL | {capture_error}")
@@ -202,7 +253,8 @@ def generate_one_incident(
     elapsed = time.monotonic() - t0
     status_str = "PASS" if not errs else f"FAIL ({len(errs)} errors)"
     print(
-        f"  -> {status_str} | real_logs={len(raw_logs)} | symptom={alert['symptom_type']} | elapsed={elapsed:.1f}s"
+        f"  -> {status_str} | real_logs={len(raw_logs)} "
+        f"| symptom={alert['symptom_type']} | elapsed={elapsed:.1f}s"
     )
     for e in errs:
         print(f"     - {e}")
@@ -210,52 +262,49 @@ def generate_one_incident(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate B2 Network RCA dataset on Containerlab (v3).")
+    parser = argparse.ArgumentParser(description="Generate B2 Network RCA dataset on Containerlab.")
     mode_group = parser.add_mutually_exclusive_group(required=True)
-    mode_group.add_argument("--smoke", action="store_true", help="Generate 9 smoke incidents (1 per fault type).")
-    mode_group.add_argument("--full", action="store_true", help="Generate full 117-incident disjoint dev/test dataset.")
+    mode_group.add_argument(
+        "--smoke", action="store_true", help="Generate 9 smoke incidents (1 per fault type)."
+    )
+    mode_group.add_argument(
+        "--full", action="store_true", help="Generate full 117-incident disjoint dev/test dataset."
+    )
     parser.add_argument("--out", type=Path, default=None, help="Override output root directory.")
-    parser.add_argument("--resume", action="store_true", help="Skip incidents that already pass QA.")
+    parser.add_argument(
+        "--resume", action="store_true", help="Skip incidents that already pass QA."
+    )
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parent.parent
     topology_src = repo_root / "lab" / "topology.clab.yml"
     lab = LabExecutor(repo_root=repo_root)
 
-    if args.smoke:
-        out_root = args.out or (repo_root / "data" / "tmp" / "smoke")
-        scenarios = get_smoke_scenarios()
-        failures = 0
-        for idx, spec in enumerate(scenarios, start=1):
-            inc_id = f"smoke_{idx:04d}"
-            inc_dir = out_root / inc_id
-            if args.resume and _can_resume(inc_dir):
-                print(f"[{inc_id}] Already valid, skipping (--resume).")
-                continue
-            errs = generate_one_incident(lab, spec, inc_id, "smoke", inc_dir, topology_src)
-            if errs:
-                failures += 1
-        print(f"\n=== SMOKE COMPLETE: {len(scenarios) - failures}/{len(scenarios)} passed ({out_root}) ===")
-        return 0 if failures == 0 else 1
-
-    # Full dataset generation (36 disjoint dev / 81 disjoint test)
     data_root = args.out or (repo_root / "data")
-    dev_specs, test_specs = build_disjoint_dev_test_catalog()
-    print(f"Full dataset plan (disjoint v3): {len(dev_specs)} dev + {len(test_specs)} test = {len(dev_specs) + len(test_specs)} incidents")
+    if args.smoke:
+        smoke = args.out or (repo_root / "data" / "tmp" / "smoke")
+        splits = [("smoke", smoke, get_smoke_scenarios())]
+    else:
+        dev_specs, test_specs = build_disjoint_dev_test_catalog()
+        splits = [("dev", data_root / "dev", dev_specs), ("test", data_root / "test", test_specs)]
+
+    # Check all destinations before touching the lab or replacing an index.
+    try:
+        plans = [(name, root, _plan(root, name, specs)) for name, root, specs in splits]
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
 
     inc_counter = 0
     failures = 0
-    for split_name, specs in (("dev", dev_specs), ("test", test_specs)):
-        split_dir = data_root / split_name
+    for split_name, split_dir, plan in plans:
         split_dir.mkdir(parents=True, exist_ok=True)
         incident_ids: list[str] = []
         eval_entries: list[dict[str, Any]] = []
 
-        for spec in specs:
+        for inc_id, spec in plan:
             inc_counter += 1
-            inc_id = f"inc_{inc_counter:04d}"
             inc_dir = split_dir / inc_id
-            if args.resume and _can_resume(inc_dir):
+            if args.resume and _can_resume(inc_dir, spec, split_name):
                 print(f"[{inc_id}] ({split_name}) Already valid, skipping (--resume).")
             else:
                 errs = generate_one_incident(lab, spec, inc_id, split_name, inc_dir, topology_src)
@@ -296,6 +345,10 @@ def main() -> int:
                 "incidents": eval_entries,
             },
         )
+
+    if args.smoke:
+        print(f"\n=== SMOKE COMPLETE: {inc_counter - failures}/{inc_counter} passed ===")
+        return 0 if failures == 0 else 1
 
     disjoint_errs = (
         validate_split_disjointness(data_root / "dev", data_root / "test") if not failures else []

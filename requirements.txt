@@ -26,3 +26,9 @@ tenacity>=9.0.0
 # Testing & linting
 pytest>=8.3.0
 ruff>=0.6.0
+
+# Local dashboard
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+websockets>=13
+httpx>=0.27

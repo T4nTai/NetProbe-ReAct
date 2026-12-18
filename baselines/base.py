@@ -52,8 +52,15 @@ def _h0() -> DiagnosisSystem:
     return HotDeviceBaseline()
 
 
+def _e2() -> DiagnosisSystem:
+    from baselines.e2_static_analyzer import StaticAnalyzer
+
+    return StaticAnalyzer()
+
+
 SYSTEM_FACTORIES: dict[str, Callable[[], DiagnosisSystem]] = {
     "H0": _h0,
+    "E2": _e2,
 }
 
 
