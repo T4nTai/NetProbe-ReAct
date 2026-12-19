@@ -30,11 +30,7 @@ FAULT_DESCRIPTIONS = {
     "no_fault": "the network is healthy; the alert is a false alarm",
 }
 
-SYSTEM_PROMPT = """You are a senior network engineer diagnosing ONE incident in a lab network \
-with read-only tools. Work in a ReAct loop: think briefly, call tools, read the results, \
-refine your hypotheses, and finish by calling `{final_tool}` exactly once.
-
-## Lab design baseline (any deviation is a misconfiguration)
+LAB_CONTEXT_TEMPLATE = """## Lab design baseline (any deviation is a misconfiguration)
 - Routers r1-r5: OSPF area 0, AS 65001. eBGP r1 (172.16.0.1, AS 65001) <-> isp \
 (172.16.0.2, AS 65100). Router IDs 10.255.0.1-5.
 - sw1 is a Linux bridge joining r1:eth1, r2:eth1, r3:eth1 (sw1 ports eth1, eth2, eth3) on \
@@ -47,9 +43,15 @@ with no DROP/REJECT rules. Expected OSPF neighbors: r1 has 4, r2-r5 have 2 each.
 - `get_topology` returns the full IP plan and invariants (evidence topo:lab).
 
 ## Fault types (exactly one is present, or none)
-{fault_list}
+{fault_list}"""
 
-## Method
+# Shared by every LLM system (A2, E1) so they differ only in strategy (proposal §4.3).
+
+A2_ROLE = """You are a senior network engineer diagnosing ONE incident in a lab network \
+with read-only tools. Work in a ReAct loop: think briefly, call tools, read the results, \
+refine your hypotheses, and finish by calling `{final_tool}` exactly once."""
+
+A2_METHOD_TEMPLATE = """## Method
 1. Read the alert and form 2-3 hypotheses. Check the cheapest discriminating evidence first.
 2. The device that shows symptoms is often NOT the root cause. Confirm the root cause on the \
 device whose own configuration or port is wrong:
@@ -74,9 +76,17 @@ something that is absent (e.g. a missing route): cite the record that shows the 
 flushing all firewall rules, or disabling OSPF/BGP."""
 
 
-def build_system_prompt(max_calls: int) -> str:
+def lab_context() -> str:
+    """Lab design baseline and fault taxonomy, identical for every LLM system."""
     fault_list = "\n".join(f"- {ft}: {FAULT_DESCRIPTIONS[ft]}" for ft in FAULT_TYPES)
-    return SYSTEM_PROMPT.format(final_tool=FINAL_TOOL, fault_list=fault_list, max_calls=max_calls)
+    return LAB_CONTEXT_TEMPLATE.format(fault_list=fault_list)
+
+
+def build_system_prompt(max_calls: int) -> str:
+    """A2 system prompt: role, shared lab context, then A2's hypothesis-elimination method."""
+    role = A2_ROLE.format(final_tool=FINAL_TOOL)
+    method = A2_METHOD_TEMPLATE.format(final_tool=FINAL_TOOL, max_calls=max_calls)
+    return f"{role}\n\n{lab_context()}\n\n{method}"
 
 
 def build_user_prompt(alert: dict[str, Any]) -> str:
