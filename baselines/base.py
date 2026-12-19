@@ -86,6 +86,12 @@ def _e2() -> DiagnosisSystem:
     return StaticAnalyzer()
 
 
+def _e1() -> DiagnosisSystem:
+    from agent.e1_nika import NikaReActAgent
+
+    return NikaReActAgent()
+
+
 def _a2() -> DiagnosisSystem:
     from agent.graph import ReActAgent
 
@@ -97,6 +103,7 @@ SYSTEM_FACTORIES: dict[str, Callable[[], DiagnosisSystem]] = {
     "B0": _b0,
     "B1": _b1(include_logs=False),
     "B1-log": _b1(include_logs=True),
+    "E1": _e1,
     "E2": _e2,
     "A2": _a2,
 }
