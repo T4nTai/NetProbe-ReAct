@@ -86,12 +86,19 @@ def _e2() -> DiagnosisSystem:
     return StaticAnalyzer()
 
 
+def _a2() -> DiagnosisSystem:
+    from agent.graph import ReActAgent
+
+    return ReActAgent()
+
+
 SYSTEM_FACTORIES: dict[str, Callable[[], DiagnosisSystem]] = {
     "H0": _h0,
     "B0": _b0,
     "B1": _b1(include_logs=False),
     "B1-log": _b1(include_logs=True),
     "E2": _e2,
+    "A2": _a2,
 }
 
 

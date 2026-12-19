@@ -24,7 +24,7 @@ from eval.run_benchmark import run_benchmark
 from tests.test_replay_backend import incident  # noqa: F401  (pytest fixture)
 from tools import env
 from tools.network_tools import ToolSession
-from tools.replay_backend import ReplayBackend
+from tools.replay_backend import ReplayBackend, list_incidents
 from tools.schemas import FAULT_TYPES, PredictionRecord
 
 REPO = Path(__file__).resolve().parent.parent
@@ -348,7 +348,7 @@ def test_registry_and_runner_metadata(incident: Path, tmp_path: Path) -> None:  
 
 @pytest.mark.skipif(not (DEV_DIR / "index.json").is_file(), reason="data/dev not extracted")
 def test_real_dev_prompt_fits_context() -> None:
-    inc = DEV_DIR / "inc_0001"
+    inc = list_incidents(DEV_DIR)[0]  # v4 incident IDs are random hashes
     _, _, b1 = SingleShotBaseline(False, FakeClient()).build_messages(_ctx(inc, "N2"))
     _, _, b1_log = SingleShotBaseline(True, FakeClient()).build_messages(_ctx(inc, "N2"))
     assert b1["prompt_tokens_estimate"] < 30000

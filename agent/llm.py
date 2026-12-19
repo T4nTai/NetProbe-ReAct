@@ -111,12 +111,9 @@ class DeepSeekClient:
         try:
             response = self._client.chat.completions.create(**kwargs)
         except APIStatusError as exc:
-            unknown_model = exc.status_code == 400 and "model not exist" in str(exc).lower()
-            if exc.status_code in FATAL_STATUS_CODES or unknown_model:
-                raise FatalSystemError(
-                    f"LLM API rejected the request (HTTP {exc.status_code}, "
-                    f"model '{self.model}'): {exc}"
-                ) from exc
+            fatal = as_fatal_error(exc, self.model)
+            if fatal:
+                raise fatal from exc
             raise
         usage = response.usage
         return LLMResponse(
@@ -124,6 +121,36 @@ class DeepSeekClient:
             prompt_tokens=getattr(usage, "prompt_tokens", 0) or 0,
             completion_tokens=getattr(usage, "completion_tokens", 0) or 0,
         )
+
+
+def as_fatal_error(exc: BaseException, model: str) -> FatalSystemError | None:
+    """Turn an unrecoverable API error into ``FatalSystemError`` (``None`` if it is retryable).
+
+    Shared by the plain client (B1) and the LangChain chat model (A2, E1).
+    """
+    status = getattr(exc, "status_code", None)
+    unknown_model = status == 400 and "model not exist" in str(exc).lower()
+    if status in FATAL_STATUS_CODES or unknown_model:
+        return FatalSystemError(
+            f"LLM API rejected the request (HTTP {status}, model '{model}'): {exc}"
+        )
+    return None
+
+
+def make_chat_model(config: LLMConfig) -> Any:
+    """LangChain ``ChatOpenAI`` with the same settings as ``DeepSeekClient`` (for LangGraph)."""
+    from langchain_openai import ChatOpenAI
+
+    return ChatOpenAI(
+        model=config.model,
+        api_key=config.api_key,
+        base_url=config.base_url,
+        temperature=config.temperature,
+        max_tokens=config.max_output_tokens,
+        timeout=config.timeout_sec,
+        max_retries=config.max_retries,
+        extra_body={"thinking": {"type": config.thinking}},
+    )
 
 
 @lru_cache(maxsize=1)
