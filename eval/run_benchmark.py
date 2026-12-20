@@ -12,6 +12,8 @@ Output layout (what ``eval/evaluator.py --pred`` reads)::
 * A crash on one incident is logged and skipped; the evaluator then scores it as ``missing``.
 * A ``FatalSystemError`` (missing/invalid API key, no credit, unknown model) stops the run and keeps
   existing predictions; fix the cause and continue with ``--resume``.
+* ``--workers N`` diagnoses N incidents at a time (thread pool); results are identical to a
+  sequential run because every incident has its own tool session and output files.
 * ``--resume`` skips incidents whose prediction file already exists and is valid (checkpointing).
 * The ``test`` split is locked: it needs ``--allow-test`` (only for the official benchmark).
 
@@ -26,8 +28,10 @@ import argparse
 import json
 import secrets
 import sys
+import threading
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -65,7 +69,10 @@ def _is_valid_prediction(path: Path, system: str, noise: str, run_id: int) -> bo
     except (OSError, ValidationError, ValueError):
         return False
     return (record.incident_id, record.system, record.noise_level, record.run_id) == (
-        path.stem, system, noise, run_id
+        path.stem,
+        system,
+        noise,
+        run_id,
     )
 
 
@@ -120,7 +127,10 @@ def run_benchmark(
     resume: bool = False,
     incident_ids: list[str] | None = None,
     verbose: bool = True,
+    workers: int = 1,
 ) -> RunSummary:
+    if workers < 1:
+        raise ValueError("workers must be >= 1")
     split = split_dir.name
     incidents = list_incidents(split_dir)
     if incident_ids is not None:
@@ -153,43 +163,93 @@ def run_benchmark(
             )
             run_dirs[noise, run_id] = run_dir
 
+    tasks = [
+        (noise, run_id, run_dir, inc_dir)
+        for (noise, run_id), run_dir in run_dirs.items()
+        for inc_dir in incidents
+    ]
     summary = RunSummary()
-    for (noise, run_id), run_dir in run_dirs.items():
-        for inc_dir in incidents:
-            pred_path = run_dir / f"{inc_dir.name}.json"
-            error_path = run_dir / f"{inc_dir.name}.error.txt"
-            if resume and _is_valid_prediction(pred_path, system.name, noise, run_id):
+    lock = threading.Lock()
+    stop = threading.Event()
+    done = 0
+
+    def process(noise: str, run_id: int, run_dir: Path, inc_dir: Path) -> None:
+        nonlocal done
+        if stop.is_set():
+            return
+        pred_path = run_dir / f"{inc_dir.name}.json"
+        error_path = run_dir / f"{inc_dir.name}.error.txt"
+        if resume and _is_valid_prediction(pred_path, system.name, noise, run_id):
+            with lock:
                 summary.skipped += 1
-                continue
-            try:
-                record, calls, metadata = run_incident(system, inc_dir, noise, run_id)
-            except FatalSystemError:
-                raise
-            except Exception:  # noqa: BLE001 - one crash must not stop the whole run
+                done += 1
+            return
+        try:
+            record, calls, metadata = run_incident(system, inc_dir, noise, run_id)
+        except FatalSystemError:
+            raise
+        except Exception:  # noqa: BLE001 - one crash must not stop the whole run
+            _write_atomic(error_path, traceback.format_exc())
+            pred_path.unlink(missing_ok=True)
+            with lock:
                 summary.failed.append(f"{noise}/run{run_id}/{inc_dir.name}")
-                _write_atomic(error_path, traceback.format_exc())
-                pred_path.unlink(missing_ok=True)
+                done += 1
                 if verbose:
-                    print(f"  [FAIL] {noise} run{run_id} {inc_dir.name} -> {error_path}")
-                continue
-            _write_atomic(pred_path, record.model_dump_json(indent=2) + "\n")
-            _write_atomic(
-                run_dir / f"{inc_dir.name}.calls.jsonl",
-                "".join(json.dumps(c, ensure_ascii=False) + "\n" for c in calls),
-            )
-            meta_path = run_dir / f"{inc_dir.name}.meta.jsonl"
-            if metadata:
-                _write_atomic(meta_path, json.dumps(metadata, ensure_ascii=False) + "\n")
-            else:
-                meta_path.unlink(missing_ok=True)
-            error_path.unlink(missing_ok=True)
+                    print(
+                        f"  [{done}/{len(tasks)}] [FAIL] {noise} run{run_id} "
+                        f"{inc_dir.name} -> {error_path}"
+                    )
+            return
+        _write_atomic(pred_path, record.model_dump_json(indent=2) + "\n")
+        _write_atomic(
+            run_dir / f"{inc_dir.name}.calls.jsonl",
+            "".join(json.dumps(c, ensure_ascii=False) + "\n" for c in calls),
+        )
+        meta_path = run_dir / f"{inc_dir.name}.meta.jsonl"
+        if metadata:
+            _write_atomic(meta_path, json.dumps(metadata, ensure_ascii=False) + "\n")
+        else:
+            meta_path.unlink(missing_ok=True)
+        error_path.unlink(missing_ok=True)
+        with lock:
             summary.written += 1
+            done += 1
             if verbose:
                 p = record.prediction
                 print(
-                    f"  {noise} run{run_id} {inc_dir.name}: {p.fault_type:22s} "
-                    f"top1={p.top1_node:4s} tools={record.runtime_metrics.tool_calls}"
+                    f"  [{done}/{len(tasks)}] {noise} run{run_id} {inc_dir.name}: "
+                    f"{p.fault_type:22s} top1={p.top1_node:4s} "
+                    f"tools={record.runtime_metrics.tool_calls}"
                 )
+
+    if workers == 1:
+        for task in tasks:
+            process(*task)
+        return summary
+
+    # Parallel: each incident has its own ToolSession and output files, so workers never share
+    # state. The first fatal error (bad key, no credit...) stops the run: queued incidents are
+    # cancelled, finished ones are kept, existing predictions are never deleted.
+    first_error: BaseException | None = None
+    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="bench")
+    futures = [pool.submit(process, *task) for task in tasks]
+    try:
+        for future in as_completed(futures):
+            try:
+                future.result()
+            except BaseException as exc:  # noqa: BLE001 - re-raised after shutdown
+                if first_error is None:
+                    first_error = exc
+                    stop.set()
+                    for f in futures:
+                        f.cancel()
+    except KeyboardInterrupt as exc:
+        first_error = first_error or exc
+        stop.set()
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+    if first_error is not None:
+        raise first_error
     return summary
 
 
@@ -206,6 +266,13 @@ def main() -> int:
     parser.add_argument("--allow-test", action="store_true", help="Required to run on 'test'.")
     parser.add_argument("--evaluate", action="store_true", help="Score the results afterwards.")
     parser.add_argument("--quiet", action="store_true")
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Incidents diagnosed in parallel (default 1). The official DeepSeek API handles "
+        "several; the free Bee gateway allows only 1 concurrent request per model.",
+    )
     args = parser.parse_args()
 
     if args.split == "test" and not args.allow_test:
@@ -236,6 +303,7 @@ def main() -> int:
             resume=args.resume,
             incident_ids=args.incidents,
             verbose=not args.quiet,
+            workers=args.workers,
         )
     except (ValueError, FatalSystemError) as exc:
         print(str(exc), file=sys.stderr)

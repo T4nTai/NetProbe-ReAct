@@ -146,3 +146,18 @@ sau đó chọn sự kiện gần trung điểm từ đầu cửa sổ tới lú
 mốc thời gian gốc trong bộ nhớ. Prompt chỉ chứa cảnh báo đã chuẩn hóa và số giây
 chênh lệch so với cảnh báo, không kèm ID incident hoặc ngày giờ thu thập.
 Xem `log_lines_kept`, `log_lines_dropped` và `prompt_tokens_estimate` trong metadata.
+
+## 8. Chạy song song
+
+`--workers N` chẩn đoán N incident cùng lúc. Mỗi incident có `ToolSession` và file kết quả
+riêng, nên kết quả giống hệt khi chạy lần lượt; mặc định vẫn là `--workers 1`.
+
+```bash
+python -m eval.run_benchmark --system A2 --split dev --noise N0 N1 N2 --workers 8 --resume
+```
+
+- API chính thức của DeepSeek nhận nhiều request đồng thời. Gateway Bee bản miễn phí chỉ cho
+  1 request đồng thời mỗi model, nên giữ `--workers 1` khi dùng Bee.
+- Lỗi nghiêm trọng (key sai, hết tiền, sai tên model) ở bất kỳ luồng nào sẽ dừng cả lượt chạy:
+  các incident chưa chạy bị hủy, kết quả đã có được giữ nguyên. Sửa xong thì chạy lại với
+  `--resume`.
