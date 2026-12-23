@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from statistics import mean, stdev
+from statistics import mean, median, stdev
 
 from eval.evaluator import GroundTruthStore, aggregate, evaluate
 from eval.hybrid_dev import DEV, MATRIX, MODEL, OUT, PROTOCOL, PUBLIC, VARIANTS
@@ -86,6 +86,9 @@ def score(root: Path, name: str, truth: GroundTruthStore):
     }
     repeated = [[rows[(case, "N1", i)] for i in (1, 2, 3)] for case in sorted(ids)]
     summary.update(
+        median_latency_sec=median(s.latency_sec for s in values),
+        calls_total=sum(s.tool_calls for s in values),
+        llm_total=sum(m["llm_calls"] for m in meta),
         n1_consistent=sum(
             len({(s.status, s.pred_fault_type, s.pred_top1) for s in group}) == 1
             for group in repeated
