@@ -43,13 +43,60 @@ mô phỏng chỉ thể hiện các mạng nối trực tiếp. Dùng Replay đ�
 
 ### Replay
 
-Giải nén archive v3 như [README chính](../README.md). Chỉ các incident trong index
-của `data/dev` được chọn. Mỗi ca chứa snapshot tại thời điểm thu thập cùng nhật ký
-N0, N1 hoặc N2. Chọn một host để xem ping và traceroute đã lưu tới 3 host còn lại.
-Chọn **Chẩn đoán** để chạy H0 hoặc E2. Hệ thống dùng `run_incident` với phiên riêng,
-ngân sách 15 tool và trả về `PredictionRecord`. Bảng kết quả hiển thị các lời gọi đã
-hoàn thành. Chọn một thiết bị trong kết quả để xem trên sơ đồ. Các nét đứt màu tím
-quanh thiết bị đánh dấu những nơi hệ thống đã kiểm tra.
+Giải nén archive theo [README chính](../README.md). Dashboard ưu tiên
+`data/v4/dev` và vẫn hỗ trợ v3 ở `data/dev`. Chỉ incident thuộc index dev được
+chọn. Chọn **Replay**, phiên bản, incident và mức nhiễu N0, N1 hoặc N2. Chọn
+một host để xem ping và traceroute đã lưu tới 3 host còn lại.
+
+### Chẩn đoán và so sánh
+
+Mở **Chẩn đoán**. H0 và E2 chạy cục bộ. Mỗi lượt chẩn đoán mới dùng
+`run_incident`, một phiên riêng, tối đa 15 tool và trả về `PredictionRecord`.
+
+- **Phát lại A2** dùng các lượt chính thức trong
+  `results/a2_study_v4/full/dev/A2/<noise>/run<1–3>` và `freeze.json` ở gốc
+  đợt [đánh giá A2](../docs/a2_study.md). Thư mục này nằm ngoài Git. Máy khác
+  cần có các tệp kết quả tương ứng. Không cần API key để phát lại. Dashboard
+  đối chiếu manifest, dự đoán, lịch sử tool và ID bằng chứng với Replay.
+  Thời gian phát trên màn hình được rút gọn, thời gian xử lý và token là của
+  phiên đã lưu. Dùng các nút tạm dừng, tốc độ và xem ngay kết quả.
+- **Chạy A2** chỉ khả dụng trên v4 khi máy chủ có khóa. Lượt này gửi cảnh báo
+  và kết quả tool đã lọc đến VietAPI, có tính phí. WebSocket chuyển các bước
+  và số token về trình duyệt. Mỗi máy chủ chạy một phiên A2 mới tại một thời
+  điểm. Dừng, đổi incident hoặc đổi nguồn sẽ ngăn các lượt gọi tiếp theo.
+  Yêu cầu đã gửi có thể vẫn hoàn thành và bị tính phí.
+- **So sánh 3 hệ thống** chạy H0 và E2 trên cùng incident và mức nhiễu, dùng
+  kết quả VietAPI hiện có hoặc phát lại lượt A2 đã chọn. Nút này không phát
+  sinh cuộc gọi API mới. Chọn một hàng để xem chi tiết và các giả thuyết đã loại.
+- Chọn bước kiểm tra để tô xanh thiết bị hoặc các đoạn traceroute có dữ liệu
+  hop. Ping chỉ đánh dấu hai đầu. Viền tím nét đứt đánh dấu thiết bị đã kiểm tra.
+  Viền đỏ chỉ ứng viên đầu tiên khi có kết luận. Mở ID bằng chứng để xem
+  phép đo. Khuyến nghị chỉ hiển thị, không được thực thi trên lab.
+
+Để nhập khóa tạm thời trong cửa sổ PowerShell, dùng lệnh sau. Có thể đổi cổng
+nếu một dashboard khác đang chạy.
+
+```powershell
+.venv\Scripts\python.exe -m demo.dashboard --port 8081 --ask-vietapi-key
+```
+
+Hoặc đặt `VIETAPI_API_KEY` trong môi trường máy chủ hoặc `.env` riêng. Không
+đưa khóa vào frontend. Địa chỉ cố định là `https://api.vietapi.tech/v1`.
+Model mặc định là `deepseek-v4.1-flash-1214`. Có thể đặt `VIETAPI_MODEL`.
+Dashboard hiển thị số token đầu vào và đầu ra của A2. Để xem chi phí thực tế,
+kiểm tra tài khoản của nhà cung cấp.
+
+Khi dùng cổng đăng nhập nhóm qua HTTPS, thành viên chỉ nhập mật khẩu nhóm.
+Mọi phiên hợp lệ dùng chung cấu hình A2 của máy chủ. Trình duyệt chỉ nhận tên
+mô hình và trạng thái sẵn sàng. Mỗi lượt chạy A2 gửi dữ liệu đến mô hình bên
+ngoài và dùng hạn mức chung. Đăng nhập và phát lại kết quả không gọi mô hình.
+Nếu dùng `--ask-vietapi-key`, khóa chỉ tồn tại trong RAM của tiến trình.
+Quản trị viên cần nạp lại sau khi khởi động lại tiến trình hoặc máy chủ.
+
+Kiểm tra giao diện ngoại tuyến bằng `npm.cmd --prefix demo/frontend run test:ui`.
+Để kiểm tra thêm một ca **có tính phí**, khởi động máy chủ có khóa, mở
+PowerShell trong `demo/frontend`, đặt `$env:BASE_URL='http://127.0.0.1:8081/'`
+rồi chạy `node tests/vietapi.mjs --live`. Các phép đo vẫn dùng dev v4 Replay.
 
 Dashboard không đọc nhãn, không chấm đúng sai, không ghi kết quả benchmark và
 không sinh dataset. Lượt gọi dùng cho bảng giám sát tách riêng khỏi phiên chẩn đoán.
@@ -81,10 +128,39 @@ Chỉ dùng trên lab riêng có thể khôi phục. Không công khai dịch v�
 với lượt thu thập dữ liệu. Dashboard kiểm tra tiến trình sinh dataset trước khi
 nhận lệnh, nhưng không thể ngăn việc khởi chạy datagen từ terminal khác giữa phiên.
 Mỗi lần chỉ chạy một ca smoke đã định nghĩa sẵn. Sau khi xác nhận, backend kiểm tra
-lab, áp dụng kịch bản và gọi khôi phục sau 60 giây hoặc khi bấm **Khôi phục**.
+lab và giữ lỗi cho đến khi bạn bấm **Khôi phục** ở góc trên bên phải. Nút này
+dùng được cả trong trang **Chẩn đoán**. Live không có bộ đếm 60 giây. Dừng A2,
+đóng tab hoặc tải lại trang không gỡ lỗi. Nếu lỗi còn hoạt động khi mở lại
+dashboard, giao diện tự chọn Live. Nếu chuyển nguồn, chọn **Về Live** để khôi phục.
+Đợi trạng thái **Đã khôi phục** trước khi gieo lỗi tiếp theo. Khi máy chủ dừng
+bình thường, dashboard cũng yêu cầu khôi phục để tránh bỏ quên lỗi.
 Không tắt máy hay cưỡng bức dừng tiến trình khi đang gieo lỗi. Nếu khôi phục lỗi,
 dashboard khóa lượt tiếp theo. Kiểm tra trạng thái bằng `bash lab/scripts/health_check.sh`
 và khôi phục lab trước khi sử dụng tiếp.
+
+### A2 trên lab thật
+
+Trong phiên SSH Ubuntu, dùng `.venv/bin/python -m demo.dashboard --live --ask-vietapi-key`.
+Nhập khóa ẩn trên máy chủ. Nếu dịch vụ systemd đang chiếm cổng, đợi lab khôi phục
+rồi dừng dịch vụ trước. Chỉ thêm `--enable-faults` khi cần thử lỗi có kiểm soát.
+Mở **Live → Chẩn đoán** qua tunnel. Cả hai nút đều gửi cảnh báo và đầu ra tool
+đã lọc tới VietAPI, có tính phí. Chế độ giám sát thông thường không gọi mô hình.
+
+- **Live Snapshot** đo ping và traceroute trên 12 cặp host có hướng, đọc 6 nhóm
+  trạng thái và nhật ký gần đây. Ảnh được giữ trong RAM. Đợi giao diện hiện giờ
+  chụp rồi có thể khôi phục lab. Sơ đồ điều tra và bằng chứng vẫn thuộc ảnh đã chụp.
+- **Live Direct** bắt đầu từ yêu cầu kiểm tra sức khỏe chung. A2 đọc tool thật
+  từng bước. Sơ đồ điều tra ghi lại thời điểm bắt đầu, bằng chứng lấy từ lần gọi
+  tool. Nếu cần xem trạng thái hiện tại, quay lại **Sơ đồ mạng**.
+- Cả hai kiểm tra thay đổi phiên điều khiển và đối chiếu cổng, OSPF, BGP, tuyến
+  và ACL ở hai đầu khoảng đo. Snapshot bỏ ảnh nếu lab thay đổi lúc thu thập.
+  Direct bỏ kết luận khi trạng thái thay đổi trong phiên. Yêu cầu mô hình đang
+  chạy có thể phải đợi phản hồi mới dừng. Thay đổi từ terminal khác rồi hoàn tác
+  hoàn toàn giữa hai lần đo có thể không được phát hiện.
+- Nhật ký chẩn đoán giới hạn ở 50 bản ghi gần nhất trong 3 phút. Một phiên
+  dùng một `ToolSession` với tối đa 15 lượt. Đo giám sát và chuẩn bị ảnh diễn ra
+  bên ngoài ngân sách này. Trường `N0` của bản ghi Live chỉ biểu thị không thêm
+  nhiễu nhân tạo. Kết quả Live không thuộc benchmark hay split dataset nào.
 
 ### Chạy trong phiên systemd của người dùng
 
@@ -107,13 +183,14 @@ với dataset. Replay cần có thêm dữ liệu dev tại máy chạy backend.
 ## Kiểm thử và phát triển
 
 ```powershell
-.venv\Scripts\python.exe -m pytest -q tests/test_dashboard.py
+.venv\Scripts\python.exe -m pytest -q tests/test_dashboard.py tests/test_investigation.py tests/test_live_diagnosis.py
 npm.cmd --prefix demo/frontend run build
 npm.cmd --prefix demo/frontend run test:ui
 ```
 
 Bộ kiểm thử trình duyệt dùng Chrome đã cài, yêu cầu server mặc định đang chạy và tập
-dev v3 đã giải nén. Có thể đặt `BROWSER_CHANNEL=msedge` hoặc `BASE_URL` nếu cần.
+dev đã giải nén. Để kiểm tra đầy đủ, cần v3, v4 và các lượt phát lại A2 chính thức.
+Có thể đặt `BROWSER_CHANNEL=msedge` hoặc `BASE_URL` nếu cần.
 Ảnh chụp lưu cục bộ trong `results/dashboard/`. Khi phát triển, có thể bật
 `npm.cmd --prefix demo/frontend run dev` ở terminal khác và dùng Vite tại cổng 5173.
 
@@ -125,7 +202,26 @@ eBGP, nhật ký và phản hồi HTTP 403 khi điều khiển bị khóa.
 
 Chỉ khi lab dành riêng cho thử nghiệm, đã dừng datagen và đã bật `control`,
 chạy `npm.cmd --prefix demo/frontend run test:live -- --faults`. Lệnh thay đổi
-trạng thái lab thật. Chrome lần lượt kiểm tra 8 ca, bấm khôi phục cho 7 ca
-và đợi bộ hẹn giờ 60 giây của ca ACL. Xem báo cáo trong
+trạng thái lab thật. Chrome lần lượt kiểm tra và bấm khôi phục cả 8 ca.
+Riêng ca ACL, Chrome tải lại trang và xác minh sau hơn 60 giây lỗi vẫn còn
+trước khi bấm **Khôi phục**. Xem báo cáo trong
 `results/dashboard/live-faults.json`. Sau khi chạy, chuyển về `readonly` và
 xác minh bằng `bash lab/scripts/health_check.sh --wait 60` trên Ubuntu.
+
+### Kiểm thử tích hợp A2 Live
+
+Trên Ubuntu khi lab khỏe, chạy
+`NETPROBE_LAB_TEST=1 .venv/bin/python -m pytest -q tests/test_live_diagnosis.py -k containerlab`.
+Hai ca dùng A2, LangGraph, WebSocket và 10 tool với phép đo thật. Phản hồi mô
+hình do `Preview` cung cấp. Không dùng các kết quả này để chấm độ chính xác.
+
+Để kiểm tra giao diện với lỗi thật và mô hình mô phỏng, dừng service khi lab đã
+khôi phục, chạy `.venv/bin/python -m tests.live_preview --enable-faults` trên Ubuntu.
+Từ Windows tại `demo/frontend`, chạy `node tests/live-a2.mjs --faults`. Bài kiểm tra
+đo Direct khi lab khỏe, chụp ACL chặn lưu lượng rồi khôi phục, sau đó khôi phục
+giữa phiên Direct có sai cost OSPF để kiểm tra loại kết quả cũ.
+
+Để thử với dịch vụ **có tính phí**, thay máy chủ kiểm thử bằng dashboard thật
+với `--live --enable-faults --ask-vietapi-key` và thêm `--paid` vào lệnh Node.
+Chỉ thực hiện khi được phép gửi telemetry. Kết thúc thử nghiệm, xác nhận lab khỏe
+rồi chuyển dịch vụ về chỉ đọc.

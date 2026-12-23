@@ -46,12 +46,17 @@ class _Inconclusive(Exception):
 
 
 def _finding(
-    node: str, fault: FaultType, eid: str, reason: str, *support: EvidenceItem
+    node: str,
+    fault: FaultType,
+    eid: str,
+    reason: str,
+    *support: EvidenceItem,
+    interface: str | None = None,
 ) -> Diagnosis:
     return Diagnosis(
         status="diagnosed",
         fault_type=fault,
-        candidates=[{"node": node, "confidence": 1.0, "reason": reason}],
+        candidates=[{"node": node, "interface": interface, "confidence": 1.0, "reason": reason}],
         evidence=[EvidenceItem(evidence_id=eid, summary=reason), *support],
         recommended_actions=[
             {
@@ -126,6 +131,7 @@ class _Scan:
                 port.evidence_id,
                 f"{endpoint} is administratively down on the link to {peer}.",
                 *support,
+                interface=port.ifname,
             )
         return None
 
@@ -161,6 +167,7 @@ class _Scan:
                             fault,
                             port.evidence_id,
                             f"{endpoint} OSPF {field} is {actual}, expected {normal}.",
+                            interface=port.ifname,
                         )
                 if self.nodes[peer]["role"] != "host":
                     count = len(self.nodes[peer]["ports"]) - 1 if peer == "sw1" else 1
@@ -197,6 +204,7 @@ class _Scan:
                     "bgp_neighbor_misconfig",
                     bgp.summary_evidence_id,
                     f"{node} has no configured BGP neighbor {addr}.",
+                    interface=endpoint.split(":")[1],
                 )
             if None in (bgp.local_as, peer.remote_as, peer.state):
                 raise _Inconclusive(f"Incomplete BGP summary on {node}.")
@@ -211,6 +219,7 @@ class _Scan:
                     peer.evidence_id,
                     f"{node} BGP peer {addr}: AS {bgp.local_as} to {peer.remote_as}, "
                     f"state {peer.state}.",
+                    interface=endpoint.split(":")[1],
                 )
             if peer.state.lower() != "established":
                 down[node] = EvidenceItem(
@@ -239,6 +248,7 @@ class _Scan:
                             rule.evidence_id,
                             f"{node} {chain} {rule.target} {rule.extra}, {rule.pkts} packets.",
                             *down.values(),
+                            interface=endpoint.split(":")[1],
                         )
         raise _Inconclusive("BGP is not established but no specific cause was observed.")
 

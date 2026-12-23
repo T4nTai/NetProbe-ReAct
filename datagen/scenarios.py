@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from datagen.injectors.base import ScenarioSpec
+
+BGP_INTERFACES = {"r1": "eth4", "isp": "eth1"}
 
 
 def get_smoke_scenarios() -> list[ScenarioSpec]:
-    """One representative scenario per fault type for end-to-end validation."""
+    """Historical demo cases. Keep dashboard scenarios independent of v5 smoke."""
     return [
         ScenarioSpec(
             scenario_key="smoke_link_down_local_r4_eth3",
@@ -115,6 +119,18 @@ def get_smoke_scenarios() -> list[ScenarioSpec]:
     ]
 
 
+def v5_smoke_scenarios(dev: list[ScenarioSpec]) -> list[ScenarioSpec]:
+    """Exercise each injector using only a development configuration."""
+    selected = {}
+    for spec in dev:
+        # Exercise both-address matching before the full run.
+        if spec.fault_type not in selected or (
+            spec.params.get("scope") == "pair" and spec.root_cause_node == "r1"
+        ):
+            selected[spec.fault_type] = spec
+    return [replace(s, scenario_key="smoke_" + s.scenario_key) for s in selected.values()]
+
+
 def build_disjoint_dev_test_catalog() -> tuple[list[ScenarioSpec], list[ScenarioSpec]]:
     """Build 36 dev (30.8%) and 81 test (69.2%) scenarios with ZERO config overlap between splits.
 
@@ -124,8 +140,8 @@ def build_disjoint_dev_test_catalog() -> tuple[list[ScenarioSpec], list[Scenario
     - ospf_cost_misconfig:   disjoint (device, interface) pairs
     - ospf_mtu_mismatch:     disjoint (device, interface) pairs
     - ospf_timer_mismatch:   disjoint (device, interface) pairs
-    - bgp_neighbor_misconfig: dev uses isp; test uses r1
-    - bgp_tcp_blocked:       dev uses isp; test uses r1
+    - bgp_neighbor_misconfig: disjoint wrong ASNs, legacy shutdown stays in dev
+    - bgp_tcp_blocked:       disjoint (chain, target, address scope) groups
     - acl_block_traffic:     dev uses {r2, r5}; test uses {r1, r4, isp}
     - no_fault:              independent healthy captures, same alert rule as other cases
     """
@@ -144,10 +160,10 @@ def build_disjoint_dev_test_catalog() -> tuple[list[ScenarioSpec], list[Scenario
         ("isp", "eth2", "h4", "eth1", "easy", "ebgp_r1_isp"),
         ("r1", "eth2", "r4", "eth1", "medium", "triangle_r1_r4_r5"),
         ("r4", "eth1", "r1", "eth2", "medium", "triangle_r1_r4_r5"),
-        ("r5", "eth1", "r1", "eth3", "medium", "triangle_r1_r4_r5"),
+        ("r3", "eth1", "sw1", "eth3", "hard", "sw1_segment"),
         ("r4", "eth2", "r5", "eth2", "medium", "triangle_r1_r4_r5"),
         ("r5", "eth2", "r4", "eth2", "medium", "triangle_r1_r4_r5"),
-        ("r1", "eth4", "isp", "eth1", "medium", "ebgp_r1_isp"),
+        ("r1", "eth1", "sw1", "eth1", "hard", "sw1_segment"),
         ("r2", "eth1", "sw1", "eth2", "hard", "sw1_segment"),
     ]
     for idx, (dev_n, iface, pnode, piface, diff, reg) in enumerate(local_dev):
@@ -191,7 +207,6 @@ def build_disjoint_dev_test_catalog() -> tuple[list[ScenarioSpec], list[Scenario
                 "logged",
                 "hard",
                 "sw1_segment",
-                {"variant": idx},
             )
         )
     for idx in range(9):
@@ -205,7 +220,6 @@ def build_disjoint_dev_test_catalog() -> tuple[list[ScenarioSpec], list[Scenario
                 "logged",
                 "hard",
                 "sw1_segment",
-                {"variant": idx},
             )
         )
 
@@ -217,14 +231,14 @@ def build_disjoint_dev_test_catalog() -> tuple[list[ScenarioSpec], list[Scenario
         ("r5", "eth2", 450, "h3", "h2", "medium"),
     ]
     cost_test = [
-        ("r1", "eth2", 100, "h1", "h2", "medium"),
+        ("r1", "eth2", 125, "h1", "h2", "medium"),
         ("r1", "eth2", 250, "h1", "h2", "hard"),
         ("r1", "eth2", 500, "h1", "h2", "medium"),
-        ("r4", "eth1", 150, "h2", "h1", "hard"),
+        ("r4", "eth1", 175, "h2", "h1", "hard"),
         ("r4", "eth1", 300, "h2", "h4", "hard"),
         ("r5", "eth1", 200, "h3", "h1", "hard"),
         ("r5", "eth1", 500, "h3", "h4", "hard"),
-        ("r4", "eth2", 150, "h2", "h3", "medium"),
+        ("r4", "eth2", 225, "h2", "h3", "medium"),
         ("r4", "eth2", 350, "h2", "h3", "medium"),
     ]
     for idx, (dev_n, iface, cost, psrc, pdst, diff) in enumerate(cost_dev):
@@ -267,12 +281,12 @@ def build_disjoint_dev_test_catalog() -> tuple[list[ScenarioSpec], list[Scenario
         ("r1", "eth2", 1390, "medium", "triangle_r1_r4_r5"),
         ("r1", "eth2", 1440, "medium", "triangle_r1_r4_r5"),
         ("r4", "eth1", 1360, "medium", "triangle_r1_r4_r5"),
-        ("r4", "eth1", 1420, "medium", "triangle_r1_r4_r5"),
-        ("r5", "eth2", 1400, "medium", "triangle_r1_r4_r5"),
+        ("r4", "eth1", 1430, "medium", "triangle_r1_r4_r5"),
+        ("r5", "eth2", 1410, "medium", "triangle_r1_r4_r5"),
         ("r5", "eth2", 1460, "medium", "triangle_r1_r4_r5"),
-        ("r2", "eth1", 1380, "hard", "sw1_segment"),
-        ("r2", "eth1", 1420, "hard", "sw1_segment"),
-        ("r1", "eth1", 1400, "hard", "sw1_segment"),
+        ("r2", "eth1", 1370, "hard", "sw1_segment"),
+        ("r2", "eth1", 1430, "hard", "sw1_segment"),
+        ("r1", "eth1", 1410, "hard", "sw1_segment"),
     ]
     for idx, (dev_n, iface, mtu, diff, reg) in enumerate(mtu_dev):
         dev.append(
@@ -311,15 +325,15 @@ def build_disjoint_dev_test_catalog() -> tuple[list[ScenarioSpec], list[Scenario
         ("r5", "eth1", 20, 80, "medium", "triangle_r1_r4_r5"),
     ]
     timer_test = [
-        ("r1", "eth2", 3, 12, "medium", "triangle_r1_r4_r5"),
-        ("r1", "eth2", 5, 20, "medium", "triangle_r1_r4_r5"),
-        ("r4", "eth1", 5, 20, "medium", "triangle_r1_r4_r5"),
-        ("r4", "eth1", 15, 60, "medium", "triangle_r1_r4_r5"),
-        ("r5", "eth2", 3, 12, "medium", "triangle_r1_r4_r5"),
-        ("r5", "eth2", 5, 20, "medium", "triangle_r1_r4_r5"),
-        ("r2", "eth1", 3, 12, "hard", "sw1_segment"),
-        ("r2", "eth1", 5, 20, "hard", "sw1_segment"),
-        ("r1", "eth1", 5, 20, "hard", "sw1_segment"),
+        ("r1", "eth2", 2, 8, "medium", "triangle_r1_r4_r5"),
+        ("r1", "eth2", 7, 28, "medium", "triangle_r1_r4_r5"),
+        ("r4", "eth1", 7, 28, "medium", "triangle_r1_r4_r5"),
+        ("r4", "eth1", 8, 32, "medium", "triangle_r1_r4_r5"),
+        ("r5", "eth2", 7, 28, "medium", "triangle_r1_r4_r5"),
+        ("r5", "eth2", 9, 36, "medium", "triangle_r1_r4_r5"),
+        ("r2", "eth1", 2, 8, "hard", "sw1_segment"),
+        ("r2", "eth1", 8, 32, "hard", "sw1_segment"),
+        ("r1", "eth1", 9, 36, "hard", "sw1_segment"),
     ]
     for idx, (dev_n, iface, h_int, d_int, diff, reg) in enumerate(timer_dev):
         dev.append(
@@ -350,116 +364,76 @@ def build_disjoint_dev_test_catalog() -> tuple[list[ScenarioSpec], list[Scenario
             )
         )
 
-    # 6. bgp_neighbor_misconfig — dev: isp (4) | test: r1 (9)
-    bgp_dev = [
-        ("isp", "eth1", "wrong_as", 65099, "medium"),
-        ("isp", "eth1", "wrong_as", 65111, "medium"),
-        ("isp", "eth1", "wrong_as", 65500, "medium"),
-        ("isp", "eth1", "neighbor_shutdown", 0, "medium"),
-    ]
-    bgp_test = [
-        ("r1", "eth4", "wrong_as", 65200, "easy"),
-        ("r1", "eth4", "wrong_as", 65101, "easy"),
-        ("r1", "eth4", "wrong_as", 65002, "easy"),
-        ("r1", "eth4", "wrong_as", 65300, "easy"),
-        ("r1", "eth4", "wrong_as", 65400, "easy"),
-        ("r1", "eth4", "wrong_as", 65600, "easy"),
-        ("r1", "eth4", "wrong_as", 65999, "easy"),
-        ("r1", "eth4", "neighbor_shutdown", 0, "easy"),
-        ("r1", "eth4", "neighbor_shutdown", 0, "medium"),
-    ]
-    for idx, (dev_n, iface, mode, bad_as, diff) in enumerate(bgp_dev):
-        params = {"mode": mode} if mode == "neighbor_shutdown" else {"mode": mode, "bad_as": bad_as}
-        dev.append(
-            ScenarioSpec(
-                f"dev_bgp_{idx:02d}_{dev_n}_{mode}",
-                "bgp_neighbor_misconfig",
-                dev_n,
-                iface,
-                "local",
-                "logged",
-                diff,
-                "ebgp_r1_isp",
-                params,
-            )
-        )
-    for idx, (dev_n, iface, mode, bad_as, diff) in enumerate(bgp_test):
-        params = {"mode": mode} if mode == "neighbor_shutdown" else {"mode": mode, "bad_as": bad_as}
-        test.append(
-            ScenarioSpec(
-                f"test_bgp_{idx:02d}_{dev_n}_{mode}",
-                "bgp_neighbor_misconfig",
-                dev_n,
-                iface,
-                "local",
-                "logged",
-                diff,
-                "ebgp_r1_isp",
-                params,
-            )
-        )
-
-    # 7. bgp_tcp_blocked — dev: isp (4) | test: r1 (9) across INPUT/OUTPUT and DROP/REJECT
-    bgp_blk_dev = [
-        ("isp", "eth1", "INPUT", "DROP"),
-        ("isp", "eth1", "OUTPUT", "DROP"),
-        ("isp", "eth1", "INPUT", "REJECT"),
-        ("isp", "eth1", "OUTPUT", "REJECT"),
-    ]
-    bgp_blk_test = [
-        ("r1", "eth4", "INPUT", "DROP"),
-        ("r1", "eth4", "OUTPUT", "DROP"),
-        ("r1", "eth4", "INPUT", "REJECT"),
-        ("r1", "eth4", "OUTPUT", "REJECT"),
-        ("r1", "eth4", "INPUT", "DROP"),
-        ("r1", "eth4", "OUTPUT", "DROP"),
-        ("r1", "eth4", "INPUT", "REJECT"),
-        ("r1", "eth4", "OUTPUT", "REJECT"),
-        ("r1", "eth4", "INPUT", "DROP"),
-    ]
-    for idx, (dev_n, iface, ch, tgt) in enumerate(bgp_blk_dev):
-        dev.append(
-            ScenarioSpec(
-                f"dev_bgptcp_{idx:02d}_{dev_n}_{ch.lower()}_{tgt.lower()}",
-                "bgp_tcp_blocked",
-                dev_n,
-                iface,
-                "local",
-                "logged",
-                "hard",
-                "ebgp_r1_isp",
-                {"chain": ch, "target": tgt},
-            )
-        )
-    for idx, (dev_n, iface, ch, tgt) in enumerate(bgp_blk_test):
-        test.append(
-            ScenarioSpec(
-                f"test_bgptcp_{idx:02d}_{dev_n}_{ch.lower()}_{tgt.lower()}",
-                "bgp_tcp_blocked",
-                dev_n,
-                iface,
-                "local",
-                "logged",
-                "hard",
-                "ebgp_r1_isp",
-                {"chain": ch, "target": tgt},
-            )
-        )
+    # 6–7. Mirror each BGP configuration on both ends, except for the ninth
+    # test case of each type. Alternate the extra endpoint across the two types.
+    # No configuration group crosses the split, even when the faulty end changes.
+    for split, cases, asns, rules in (
+        (
+            "dev",
+            dev,
+            (65099, None),
+            (("INPUT", "DROP", "any"), ("OUTPUT", "REJECT", "pair")),
+        ),
+        (
+            "test",
+            test,
+            (65211, 65222, 65333, 65444, 65455),
+            (
+                ("INPUT", "REJECT", "pair"),
+                ("OUTPUT", "DROP", "peer"),
+                ("INPUT", "DROP", "peer"),
+                ("OUTPUT", "REJECT", "peer"),
+                ("INPUT", "REJECT", "peer"),
+            ),
+        ),
+    ):
+        for i, asn in enumerate(asns):
+            for node in ("r1",) if i == 4 else ("r1", "isp"):
+                mode = "wrong_as" if asn is not None else "neighbor_shutdown"
+                params = {"mode": mode} if asn is None else {"mode": mode, "bad_as": asn}
+                cases.append(
+                    ScenarioSpec(
+                        f"{split}_neighbor_{node}_{mode}_{asn or 'admin'}",
+                        "bgp_neighbor_misconfig",
+                        node,
+                        BGP_INTERFACES[node],
+                        "local",
+                        "logged",
+                        "medium",
+                        "ebgp_r1_isp",
+                        params,
+                    )
+                )
+        for i, (chain, target, scope) in enumerate(rules):
+            for node in ("isp",) if i == 4 else ("r1", "isp"):
+                cases.append(
+                    ScenarioSpec(
+                        f"{split}_tcp179_{node}_{chain.lower()}_{target.lower()}_{scope}",
+                        "bgp_tcp_blocked",
+                        node,
+                        BGP_INTERFACES[node],
+                        "local",
+                        "logged",
+                        "hard",
+                        "ebgp_r1_isp",
+                        {"chain": chain, "target": target, "scope": scope},
+                    )
+                )
 
     # 8. acl_block_traffic — dev: {r2, r5} (4) | test: {r1, r4, isp} (9)
     acl_dev = [
-        ("r2", "10.1.2.0/24", "10.1.4.0/24", "all", "h1", "h2", "medium", "sw1_segment"),
+        ("r2", "10.1.2.10/32", "10.1.4.0/24", "all", "h1", "h2", "medium", "sw1_segment"),
         ("r2", "10.1.2.0/24", "10.1.5.0/24", "icmp", "h1", "h3", "medium", "sw1_segment"),
         ("r5", "10.1.4.0/24", "10.1.5.0/24", "all", "h2", "h3", "hard", "triangle_r1_r4_r5"),
         ("r5", "10.1.2.0/24", "10.1.5.0/24", "icmp", "h1", "h3", "hard", "triangle_r1_r4_r5"),
     ]
     acl_test = [
-        ("r1", "10.1.2.0/24", "10.1.4.0/24", "all", "h1", "h2", "hard", "triangle_r1_r4_r5"),
+        ("r1", "10.1.2.10/32", "10.1.4.0/24", "icmp", "h1", "h2", "hard", "triangle_r1_r4_r5"),
         ("r1", "10.1.2.0/24", "10.1.5.0/24", "all", "h1", "h3", "hard", "triangle_r1_r4_r5"),
         ("r1", "10.1.2.0/24", "203.0.113.0/24", "all", "h1", "h4", "hard", "ebgp_r1_isp"),
         ("r1", "10.1.4.0/24", "203.0.113.0/24", "icmp", "h2", "h4", "hard", "ebgp_r1_isp"),
-        ("r4", "10.1.2.0/24", "10.1.4.0/24", "all", "h1", "h2", "hard", "triangle_r1_r4_r5"),
-        ("r4", "10.1.4.0/24", "10.1.5.0/24", "all", "h2", "h3", "medium", "triangle_r1_r4_r5"),
+        ("r4", "10.1.2.0/24", "10.1.4.10/32", "icmp", "h1", "h2", "hard", "triangle_r1_r4_r5"),
+        ("r4", "10.1.4.0/24", "10.1.5.10/32", "icmp", "h2", "h3", "medium", "triangle_r1_r4_r5"),
         ("r4", "10.1.4.0/24", "203.0.113.0/24", "all", "h2", "h4", "medium", "triangle_r1_r4_r5"),
         ("isp", "10.1.2.0/24", "203.0.113.0/24", "all", "h1", "h4", "hard", "ebgp_r1_isp"),
         ("isp", "10.1.5.0/24", "203.0.113.0/24", "icmp", "h3", "h4", "hard", "ebgp_r1_isp"),

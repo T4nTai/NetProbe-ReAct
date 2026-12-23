@@ -41,7 +41,8 @@ from baselines.base import (
     get_system,
 )
 from datagen.alert_gen import diagnostic_alert
-from tools.network_tools import make_session
+from eval.comparison import LIMIT, PROTOCOL, comparison_system
+from tools.network_tools import MAX_TOOL_CALLS, make_session
 from tools.replay_backend import list_incidents
 from tools.schemas import NOISE_LEVELS, RUN_MANIFEST_FILENAME, BenchmarkRun, PredictionRecord
 
@@ -65,7 +66,10 @@ def _is_valid_prediction(path: Path, system: str, noise: str, run_id: int) -> bo
     except (OSError, ValidationError, ValueError):
         return False
     return (record.incident_id, record.system, record.noise_level, record.run_id) == (
-        path.stem, system, noise, run_id
+        path.stem,
+        system,
+        noise,
+        run_id,
     )
 
 
@@ -79,7 +83,10 @@ def run_incident(
 
     Returns the record, the tool-call log and the system's free-form metadata.
     """
-    session = make_session("replay", incident_dir, noise_level)
+    # The Live UI also uses a lightweight adapter implementing just name/diagnose.
+    comparison = getattr(system, "protocol", None) == PROTOCOL
+    cap = LIMIT if comparison else min(MAX_TOOL_CALLS, LIMIT)
+    session = make_session("replay", incident_dir, noise_level, max_calls=cap)
     ctx = IncidentContext(
         # The original ID is a routing key only. Legacy IDs encode the fault group.
         incident_id=f"inc_{secrets.token_hex(16)}",
@@ -96,7 +103,14 @@ def run_incident(
         prompt_tokens=output.prompt_tokens,
         completion_tokens=output.completion_tokens,
     )
-    if output.extra_observed_ids:
+    metrics.preload_calls = output.preload_calls
+    if comparison and metrics.preload_calls:
+        raise ValueError("Direct telemetry reads are forbidden in the capped comparison")
+    if comparison and not output.extra_observed_ids.issubset(session.observed_evidence_ids):
+        raise ValueError("Comparison evidence outside the tool session")
+    if output.prompt_only:
+        metrics.observed_evidence_ids = sorted(output.extra_observed_ids)
+    elif output.extra_observed_ids:
         metrics.observed_evidence_ids = sorted(
             set(metrics.observed_evidence_ids) | output.extra_observed_ids
         )
@@ -136,7 +150,10 @@ def run_benchmark(
         secrets.SystemRandom().shuffle(incidents)
 
     system.prepare()  # before touching any output file
+    protocol = system.protocol if isinstance(system, DiagnosisSystem) else None
+    model = system.benchmark_model if isinstance(system, DiagnosisSystem) else None
     run_dirs = {}
+    manifests = {}
     for noise in dict.fromkeys(noise_levels):
         for run_id in range(1, runs + 1):
             run_dir = out_dir / split / system.name / noise / f"run{run_id}"
@@ -147,12 +164,26 @@ def run_benchmark(
                 noise_level=noise,
                 run_id=run_id,
                 incident_ids=[path.name for path in incidents],
+                protocol=protocol,
+                model=model,
+                temperature=0.0 if model else None,
             )
-            _write_atomic(
-                run_dir / RUN_MANIFEST_FILENAME, manifest.model_dump_json(indent=2) + "\n"
-            )
+            manifest_path = run_dir / RUN_MANIFEST_FILENAME
+            if manifest_path.exists():
+                previous = BenchmarkRun.model_validate_json(manifest_path.read_bytes())
+                if (previous.protocol, previous.model, previous.temperature) != (
+                    manifest.protocol,
+                    manifest.model,
+                    manifest.temperature,
+                ):
+                    raise ValueError(f"Different protocol/model in {run_dir}. Choose a new --out.")
+            elif any(run_dir.glob("*.json")):
+                raise ValueError(f"Unversioned results in {run_dir}. Choose a new --out.")
+            manifests[manifest_path] = manifest
             run_dirs[noise, run_id] = run_dir
 
+    for path, manifest in manifests.items():
+        _write_atomic(path, manifest.model_dump_json(indent=2) + "\n")
     summary = RunSummary()
     for (noise, run_id), run_dir in run_dirs.items():
         for inc_dir in incidents:
@@ -206,6 +237,9 @@ def main() -> int:
     parser.add_argument("--allow-test", action="store_true", help="Required to run on 'test'.")
     parser.add_argument("--evaluate", action="store_true", help="Score the results afterwards.")
     parser.add_argument("--quiet", action="store_true")
+    parser.add_argument(
+        "--comparison", action="store_true", help="Shared Replay comparison, 15 calls max"
+    )
     args = parser.parse_args()
 
     if args.split == "test" and not args.allow_test:
@@ -224,9 +258,9 @@ def main() -> int:
         print(f"No dataset at {split_dir} (extract data/releases/*.zip first).", file=sys.stderr)
         return 1
 
-    system = get_system(args.system)
     t0 = time.perf_counter()
     try:
+        system = comparison_system(args.system) if args.comparison else get_system(args.system)
         summary = run_benchmark(
             system,
             split_dir,

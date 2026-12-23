@@ -11,13 +11,9 @@ import {
   Pause,
   Play,
   X,
-  CheckCheck,
   Cpu,
-  ShieldCheck,
   ScrollText,
-  Route,
   Cable,
-  Terminal,
   Network as NetworkIcon,
 } from "lucide-react";
 import {
@@ -34,11 +30,9 @@ import {
   upper,
   short,
   peer,
-  scenarios,
   type Config,
   type Frame,
   type Row,
-  type Result,
   type Health,
   type Mode,
 } from "./model";
@@ -140,17 +134,14 @@ export function Inspect({
                     />
                   </>
                 )}
-                {p?.rx_packets !== undefined && (
-                  <>
-                    <Data
-                      k="Gói RX / TX"
-                      v={p.rx_packets + " / " + p.tx_packets}
-                    />
-                    <Data
-                      k="Lỗi RX / TX"
-                      v={p.rx_errors + " / " + p.tx_errors}
-                    />
-                  </>
+                {p?.rx_errors !== undefined && p.tx_errors !== undefined && (
+                  <Data k="Lỗi RX / TX" v={p.rx_errors + " / " + p.tx_errors} />
+                )}
+                {p?.rx_dropped !== undefined && p.tx_dropped !== undefined && (
+                  <Data
+                    k="Gói bị loại RX / TX"
+                    v={p.rx_dropped + " / " + p.tx_dropped}
+                  />
                 )}
               </section>
             );
@@ -544,112 +535,6 @@ export function LogPanel({
             <ChevronRight />
           </button>
         </div>
-      )}
-    </section>
-  );
-}
-
-export function Diagnosis({
-  result,
-  busy,
-  run,
-  inspect,
-}: {
-  result?: Result;
-  busy: boolean;
-  run: (n: string) => void;
-  inspect: (n: string) => void;
-}) {
-  const r = result?.record,
-    m = r?.runtime_metrics,
-    d = r?.prediction;
-  return (
-    <section className="card diagnosis">
-      <div className="bar">
-        <h3>
-          <Terminal /> Chẩn đoán Replay
-        </h3>
-        <div className="flex gap-2">
-          {["H0", "E2"].map((s) => (
-            <button
-              key={s}
-              disabled={busy}
-              className={s === "E2" ? "primary" : "boxbtn"}
-              onClick={() => run(s)}
-            >
-              <Play /> Chạy {s}
-            </button>
-          ))}
-        </div>
-      </div>
-      {busy ? (
-        <p className="empty">Đang thu thập bằng chứng…</p>
-      ) : !d || !m || !r ? (
-        <p className="empty">
-          Chọn H0 để phân tích log hoặc E2 để đối chiếu trạng thái mạng với
-          thiết kế.
-        </p>
-      ) : (
-        <>
-          <div className="diag-body">
-            <section>
-              <h4>
-                {r.system} · {d.status}
-              </h4>
-              <h2>{scenarios[d.fault_type]?.[0] || d.fault_type}</h2>
-              {d.candidates.map((n) => (
-                <button
-                  key={n.node}
-                  onClick={() => inspect(n.node)}
-                  className="candidate"
-                >
-                  <b>
-                    {upper(n.node)} · {Math.round(n.confidence * 100)}%
-                  </b>{" "}
-                  {n.reason} <ArrowUpRight />
-                </button>
-              ))}
-              <h4>
-                <ShieldCheck /> Bằng chứng ({d.evidence.length})
-              </h4>
-              {d.evidence.map((e) => (
-                <article key={e.evidence_id}>
-                  <code>{e.evidence_id}</code>
-                  <p>{e.summary}</p>
-                </article>
-              ))}
-              {d.recommended_actions.length > 0 && <h4>Khuyến nghị</h4>}
-              {d.recommended_actions.map((a, i) => (
-                <article key={i}>{a.action}</article>
-              ))}
-            </section>
-            <section>
-              <h4>
-                <Route /> Tiến trình gọi tool
-              </h4>
-              <Data
-                k="Thời gian xử lý"
-                v={(m.latency_sec * 1000).toFixed(1) + " ms"}
-              />
-              <Data k="Ngân sách" v={m.tool_calls + " / 15 lượt"} />
-              <progress max="15" value={m.tool_calls} />
-              {result.calls.map((call) => (
-                <button
-                  key={call.index}
-                  className="call"
-                  disabled={!call.args.device}
-                  onClick={() => inspect(call.args.device)}
-                >
-                  <CheckCheck className={call.ok ? "ok" : "bad"} />
-                  <code>
-                    {call.tool}({call.args.device || ""})
-                  </code>
-                  <span>{call.latency_ms.toFixed(1)} ms</span>
-                </button>
-              ))}
-            </section>
-          </div>
-        </>
       )}
     </section>
   );

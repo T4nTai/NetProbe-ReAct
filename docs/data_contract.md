@@ -188,7 +188,18 @@ qua phiên tool khi dữ liệu không hợp lệ và không chuyển tiếp gi�
 ---
 
 ### 4.4 `snapshots/` (Trạng thái thu thập trên từng thiết bị)
-- `snapshots/interfaces/{device}.json`: output gốc dạng JSON array của `ip -s -j link`, bọc trong object:
+
+Các snapshot cũ, kể cả v4, có thể chứa `rx_packets`, `tx_packets`, `msg_rcvd`,
+`msg_sent` và `peer_uptime`. Các giá trị tích lũy này có thể tiết lộ thứ tự thu
+thập. Replay kiểm tra schema của tệp gốc rồi loại năm trường này trước khi lưu
+vào bộ nhớ đệm. Live và bộ thu thập mới bỏ chúng khi chuẩn hóa dữ liệu.
+Không cần sửa hay giải nén lại archive v4.
+
+Tool vẫn trả số lỗi và số gói bị loại ở interface, số prefix của phiên BGP,
+thống kê probe và lượt khớp quy tắc ACL (`pkts`, `bytes`). Các ID bằng chứng
+không thay đổi.
+
+- `snapshots/interfaces/{device}.json` chứa các trường đã chọn từ `ip -s -j link`.
   ```json
   {
     "device": "sw1",
@@ -201,8 +212,6 @@ qua phiên tool khi dữ liệu không hợp lệ và không chuyển tiếp gi�
         "flags": ["BROADCAST", "MULTICAST"],
         "mtu": 1500,
         "master": "br0",
-        "rx_packets": 142,
-        "tx_packets": 138,
         "rx_errors": 0,
         "tx_errors": 0,
         "rx_dropped": 0,
@@ -213,7 +222,7 @@ qua phiên tool khi dữ liệu không hợp lệ và không chuyển tiếp gi�
   ```
 - `snapshots/ospf_neighbors/{device}.json`: output của `vtysh -c "show ip ospf neighbor json"`, chuẩn hóa gắn `evidence_id = "ospf_nbr:<device>:<neighbor_id>"`.
 - `snapshots/ospf_interface/{device}.json`: output của `vtysh -c "show ip ospf interface json"`, gắn `evidence_id = "ospf_if:<device>:<ifname>"` (giữ rõ `cost`, `mtuBytes`, `timerMsecs`/`helloInterval`, `deadInterval`, `area`, `state`, `networkType`).
-- `snapshots/bgp_summary/{device}.json`: output của `vtysh -c "show bgp summary json"`, gắn `evidence_id = "bgp:<device>:<peer_ip>"` (giữ rõ `remoteAs`, `state`, `pfxRcd`, `msgRcvd`, `msgSent`, `peerUptime`).
+- `snapshots/bgp_summary/{device}.json` lấy dữ liệu từ `vtysh -c "show bgp summary json"`. Mỗi peer có `evidence_id = "bgp:<device>:<peer_ip>"`, `peer_ip`, `remote_as`, `state`, `pfx_rcd` và `pfx_snt`.
 - `snapshots/routes/{device}.json`: output của `vtysh -c "show ip route json"`, gắn `evidence_id = "route:<device>:<prefix>"` (giữ rõ `protocol`, `distance`, `metric`, `nexthops`).
 - `snapshots/acl/{device}.json`: kết quả parse từ `iptables -L -n -v --line-numbers`:
   ```json
@@ -313,6 +322,11 @@ Các lần sinh mới ghi thêm `alert_generator_version` và `noise_seed` trong
 riêng của nhãn. Seed nhiễu được chọn ngẫu nhiên, độc lập với thứ tự danh mục kịch bản.
 QA tái tạo cảnh báo từ probe để kiểm tra nội dung và cửa sổ thời gian.
 
+Trong [thiết kế v5](dataset_v5.md), `metadata.dataset_version` bằng 5 và
+`metadata.scenario_sha256` là SHA-256 của mô tả kịch bản, gồm cả tham số và probe.
+Hai trường này chỉ thuộc `label.json`. Pipeline dùng chúng để kiểm tra khi tiếp tục
+thu thập và đối chiếu hai tập với danh mục đã duyệt. Dataset cũ có thể thiếu cả hai.
+
 ---
 
 ## 5. Đặc tả 10 Tool Chỉ Đọc (`tools/network_tools.py`)
@@ -334,6 +348,17 @@ Tất cả 10 tool dùng chung cho cả **Replay** và **Live**, chỉ đọc (k
 
 > **Ràng buộc an toàn**: Giới hạn tối đa **15 lần gọi tool** mỗi incident (`MAX_TOOL_CALLS=15`). Với `search_logs`, ép `limit <= 50` để agent phải lọc có chủ đích ở mức nhiễu `N2 ≈ 5.000` dòng.
 
+### Phạm vi thiết bị
+
+Schema tham số của hai tool OSPF chỉ nhận R1–R5. BGP chỉ nhận R1 và ISP.
+ACL nhận R1–R5, ISP và SW1. Bảng định tuyến chỉ có trên router. Các giá trị
+trong JSON dùng chữ thường. Gọi sai thiết bị vẫn trừ một lượt trong ngân sách,
+kể cả khi bị từ chối trước khi đọc backend. Replay và Live cùng dùng quy tắc này.
+
+A2 chỉ yêu cầu ping và traceroute giữa hai host khác nhau trong H1–H4,
+là tập phép đo chung giữa hai chế độ. Các ứng dụng khác vẫn dùng được
+probe mở rộng của Live theo hợp đồng backend.
+
 ---
 
 ## 6. Schema Đầu ra Thống nhất (`prediction.json`)
@@ -352,6 +377,7 @@ Mọi hệ thống (`H0, B0, B1, B1-log, A2, E1, E2`) phải xuất cùng một 
     "candidates": [
       {
         "node": "sw1",
+        "interface": "eth2",
         "confidence": 0.95,
         "reason": "Port sw1:eth2 facing r2 is administratively DOWN while r1:eth1 and r3:eth1 remain UP."
       },
@@ -393,6 +419,8 @@ Mọi hệ thống (`H0, B0, B1, B1-log, A2, E1, E2`) phải xuất cùng một 
   },
   "runtime_metrics": {
     "tool_calls": 6,
+    "preload_calls": 0,
+    "refused_calls": 0,
     "latency_sec": 8.42,
     "prompt_tokens": 4120,
     "completion_tokens": 580,
@@ -412,5 +440,11 @@ Mọi hệ thống (`H0, B0, B1, B1-log, A2, E1, E2`) phải xuất cùng một 
 - **`status`**:
   - `"diagnosed"`: xác định được lỗi cụ thể (`fault_type != "no_fault"`, `candidates[0].node` là thiết bị top-1).
   - `"no_fault"`: không phát hiện lỗi (`fault_type == "no_fault"`, `candidates` có thể rỗng hoặc `[{"node": "none", ...}]`).
-  - `"escalate"`: bằng chứng mơ hồ/mâu thuẫn sau khi kiểm tra, chuyển kỹ sư trực xử lý (tính là không đoán bừa nhưng vẫn chấm độ chính xác RCA so với nhãn thật).
+  - `"escalate"` là chuyển tiếp cho kỹ sư trực. Luôn giữ ca trong mẫu số và chấm sai về RCA, định vị, loại lỗi và kết luận trạng thái mạng. Vẫn chấm bằng chứng, an toàn và tài nguyên. Không dùng `fault_type` tạm của ca chuyển tiếp làm kết luận.
 - **`candidates`**: xếp hạng giảm dần theo `confidence`; `candidates[0].node` dùng để chấm **Top-1 Localization** và **Root Cause Accuracy**; 3 phần tử đầu dùng để chấm **Top-3 Localization**.
+- `candidates[0].interface` là tên cổng cục bộ tùy chọn, ví dụ `eth2`. Bỏ trường này hoặc dùng `null` khi chưa xác định được. Điểm NetOpsBench dùng cổng top-1. RCA của đề tài vẫn chỉ dùng loại lỗi và thiết bị.
+- Prompt A2, B1 và B1-log cùng yêu cầu trả trường `interface` cho từng ứng viên,
+  dùng `null` nếu thiếu căn cứ hoặc lỗi không gắn với cổng. Với BGP, chỉ suy ra
+  cổng của chính thiết bị được chọn khi quan sát xác định được liên kết peering.
+  Evaluator không lấy tên cổng từ phần giải thích. Dự đoán cũ thiếu trường vẫn đọc được.
+- `runtime_metrics.tool_calls` đếm lượt đã đặt chỗ trong ToolSession, kể cả tham số sai. `refused_calls` đếm yêu cầu bị chặn khi hết ngân sách. `preload_calls` đếm lượt đọc telemetry ngoài phiên để dựng prompt. Giá trị thiếu trên kết quả cũ được coi là chưa biết.

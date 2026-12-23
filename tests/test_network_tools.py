@@ -8,12 +8,20 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
 from tests.test_live_backend import FakeLabExecutor
 from tests.test_replay_backend import incident  # noqa: F401  (pytest fixture)
-from tools.backend_base import ToolBackend
+from tools.backend_base import (
+    VALID_ACL_DEVICES,
+    VALID_BGP_ROUTERS,
+    VALID_DEVICES,
+    VALID_OSPF_ROUTERS,
+    VALID_ROUTERS,
+    ToolBackend,
+)
 from tools.live_backend import LiveBackend
 from tools.network_tools import (
     TOOL_NAMES,
@@ -33,6 +41,30 @@ def test_specs_cover_the_10_backend_tools() -> None:
     assert len(TOOL_NAMES) == 10
     assert set(TOOL_NAMES) == set(ToolBackend.__abstractmethods__)
     assert all(len(spec.description) > 40 for spec in TOOL_SPECS.values())
+
+
+@pytest.mark.parametrize(
+    ("name", "devices"),
+    [
+        ("get_acl", VALID_ACL_DEVICES),
+        ("get_routes", VALID_ROUTERS),
+        ("get_bgp_summary", VALID_BGP_ROUTERS),
+        ("get_ospf_neighbors", VALID_OSPF_ROUTERS),
+        ("get_ospf_interface", VALID_OSPF_ROUTERS),
+    ],
+)
+def test_scope_mismatch_costs_one_slot_and_never_reaches_backend(name, devices):
+    backend = Mock(spec=ToolBackend)
+    for device in VALID_DEVICES - devices:
+        session = ToolSession(backend)
+        args = {"device": device}
+        if name == "get_routes":
+            args["prefix"] = None
+        result = session.call_raw(name, args)
+        assert result["error"].startswith(f"Invalid arguments for {name}")
+        assert session.tool_calls == 1 and not session.call_log[0].ok
+        assert not session.observed_evidence_ids
+    getattr(backend, name).assert_not_called()
 
 
 def test_successful_calls_are_logged_and_tracked(incident: Path) -> None:  # noqa: F811
@@ -60,7 +92,7 @@ def test_successful_calls_are_logged_and_tracked(incident: Path) -> None:  # noq
         ("get_topology", {"device": "r1"}, "Invalid arguments"),
         ("ping", {"src": "h1"}, "dst"),
         ("reboot_router", {"device": "r1"}, "Unknown tool"),
-        ("get_ospf_neighbors", {"device": "isp"}, "does not run OSPF"),  # backend error
+        ("get_ospf_neighbors", {"device": "isp"}, "Invalid arguments for get_ospf_neighbors"),
     ],
 )
 def test_errors_are_returned_and_counted(
@@ -200,6 +232,9 @@ def test_langchain_tools_share_the_session(incident: Path) -> None:  # noqa: F81
     ("name", "arguments", "error"),
     [
         ("get_acl", {"device": " R1 "}, None),
+        ("get_acl", {"device": "h1"}, "Invalid arguments for get_acl"),
+        ("get_bgp_summary", {"device": "r4"}, "Invalid arguments for get_bgp_summary"),
+        ("get_ospf_interface", {"device": "isp"}, "Invalid arguments for get_ospf_interface"),
         ("get_acl", {"device": "r9"}, "Invalid arguments for get_acl"),
         ("search_logs", {"limit": 500}, "limit"),
         ("ping", {"src": "h1"}, "dst"),
@@ -215,7 +250,7 @@ def test_langchain_validation_is_counted_by_session(
     asynchronous: bool,
     name: str,
     arguments: Any,
-    error: str | None
+    error: str | None,
 ) -> None:
     pytest.importorskip("langchain_core")
     session = ToolSession(ReplayBackend(incident))

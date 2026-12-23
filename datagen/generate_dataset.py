@@ -24,8 +24,17 @@ from datagen.injectors.base import ScenarioSpec
 from datagen.injectors.faults import make_injector
 from datagen.lab_exec import LabExecutor, LinkMonitorSession, utc_now_iso
 from datagen.noise_gen import NOISE_GENERATOR_VERSION, build_noise_levels
-from datagen.qa import is_opaque_id, validate_incident, validate_split_disjointness
-from datagen.scenarios import build_disjoint_dev_test_catalog, get_smoke_scenarios
+from datagen.qa import (
+    BGP_TYPES,
+    _config_signature,
+    is_opaque_id,
+    scenario_label,
+    validate_catalog,
+    validate_incident,
+    validate_split_disjointness,
+)
+from datagen.scenarios import build_disjoint_dev_test_catalog, v5_smoke_scenarios
+from datagen.v5_design import VERSION, scenario_digest
 
 
 def _write_json(path: Path, data: Any) -> None:
@@ -90,6 +99,12 @@ def _can_resume(incident_dir: Path, spec: ScenarioSpec, split: str) -> bool:
             and label.get("fault_type") == spec.fault_type
             and label.get("root_cause_node") == spec.root_cause_node
             and label.get("root_cause_interface") == spec.root_cause_interface
+            and label["metadata"].get("dataset_version") == VERSION
+            and label["metadata"].get("scenario_sha256") == scenario_digest(spec)
+            and (
+                spec.fault_type not in BGP_TYPES
+                or _config_signature(label) == _config_signature(scenario_label(spec))
+            )
             and label["metadata"].get("noise_generator_version") == NOISE_GENERATOR_VERSION
             and label["metadata"].get("alert_generator_version") == ALERT_GENERATOR_VERSION
             and not validate_incident(incident_dir)
@@ -184,6 +199,8 @@ def generate_one_incident(
             "root_cause_interface": spec.root_cause_interface,
             "fault_params": fault_params,
             "metadata": {
+                "dataset_version": VERSION,
+                "scenario_sha256": scenario_digest(spec),
                 "location_type": spec.location_type,
                 "observability": spec.observability,
                 "difficulty": spec.difficulty,
@@ -280,17 +297,23 @@ def main() -> int:
     topology_src = repo_root / "lab" / "topology.clab.yml"
     lab = LabExecutor(repo_root=repo_root)
 
-    data_root = args.out or (repo_root / "data")
+    dev_specs, test_specs = build_disjoint_dev_test_catalog()
+    errors = validate_catalog(dev_specs, test_specs)
+    if errors:
+        parser.error("\n".join(errors))
+    data_root = args.out or (repo_root / "data" / f"v{VERSION}")
     if args.smoke:
-        smoke = args.out or (repo_root / "data" / "tmp" / "smoke")
-        splits = [("smoke", smoke, get_smoke_scenarios())]
+        smoke = args.out or (repo_root / "data" / "tmp" / f"smoke-v{VERSION}")
+        splits = [("smoke", smoke, v5_smoke_scenarios(dev_specs))]
     else:
-        dev_specs, test_specs = build_disjoint_dev_test_catalog()
         splits = [("dev", data_root / "dev", dev_specs), ("test", data_root / "test", test_specs)]
 
     # Check all destinations before touching the lab or replacing an index.
     try:
         plans = [(name, root, _plan(root, name, specs)) for name, root, specs in splits]
+        ids = [incident_id for _, _, plan in plans for incident_id, _ in plan]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Duplicate incident ID across splits")
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 

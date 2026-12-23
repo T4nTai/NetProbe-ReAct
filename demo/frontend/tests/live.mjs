@@ -95,7 +95,7 @@ try {
   }
   if (exercise) {
     page.on("dialog", (dialog) =>
-      dialog.type() === "confirm" && dialog.message().includes("60 giây")
+      dialog.type() === "confirm" && dialog.message().includes("bấm Khôi phục")
         ? dialog.accept()
         : dialog.dismiss(),
     );
@@ -164,9 +164,18 @@ try {
       await expect(css(".notice").first()).toBeVisible();
       await screenshot(s.id);
       console.log("OBSERVED", JSON.stringify(observed));
-      // Check the automatic recovery timer on the ACL scenario, manually restore others.
-      const auto = s.id === "acl_block_traffic";
-      if (!auto && state() === "active") await css(".danger").click();
+      if (s.id === "acl_block_traffic") {
+        // A new tab must still show the active fault beyond the old 60s deadline.
+        const observedAt = performance.now();
+        await page.reload();
+        await expect(page.getByLabel("Nguồn dữ liệu")).toHaveValue("live");
+        await wait(() => frames.at(-1) > observedAt + 61000, 80000);
+        expect(state()).toBe("active");
+        expect(effects[s.id]()).toBeTruthy();
+      }
+      await page
+        .getByRole("button", { name: "Khôi phục", exact: true })
+        .click();
       await wait(
         () => ["done", "failed", "rejected"].includes(state()),
         155000,
@@ -177,10 +186,9 @@ try {
       await expect(css(".unit.up")).toHaveCount(11);
       const recovered = {
         ...observed,
-        recovery: auto ? "timer" : "manual",
+        recovery: "manual",
         totalMs: Math.round(performance.now() - begin),
       };
-      if (auto) expect(recovered.totalMs).toBeGreaterThanOrEqual(60000);
       report.push(recovered);
       await save();
       console.log("RESTORED", s.id, recovered.totalMs);

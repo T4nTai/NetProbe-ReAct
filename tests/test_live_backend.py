@@ -31,7 +31,10 @@ class FakeLabExecutor:
                     "flags": ["BROADCAST", "MULTICAST"],
                     "mtu": 1500,
                     "master": "br0",
-                    "stats64": {"rx": {"packets": 10}, "tx": {"packets": 12}},
+                    "stats64": {
+                        "rx": {"packets": 10, "errors": 3},
+                        "tx": {"packets": 12, "dropped": 2},
+                    },
                 },
             ]
             return CmdResult(0, json.dumps(payload), "")
@@ -122,7 +125,22 @@ class FakeLabExecutor:
         if cmd == "show bgp summary json":
             return CmdResult(
                 0,
-                json.dumps({"ipv4Unicast": {"as": 65001, "routerId": "10.255.0.1", "peers": {"172.16.0.2": {"remoteAs": 65100, "state": "Established", "pfxRcd": 2}}}}),
+                json.dumps({
+                    "ipv4Unicast": {
+                        "as": 65001,
+                        "routerId": "10.255.0.1",
+                        "peers": {
+                            "172.16.0.2": {
+                                "remoteAs": 65100,
+                                "state": "Established",
+                                "pfxRcd": 2,
+                                "msgRcvd": 99,
+                                "msgSent": 101,
+                                "peerUptime": "10:11:12",
+                            }
+                        },
+                    }
+                }),
                 "",
             )
         if cmd == "show ip route json":
@@ -149,6 +167,9 @@ def test_all_10_tools_and_evidence_ids() -> None:
     ifaces = backend.get_interface_status("sw1")
     assert [i["ifname"] for i in ifaces["interfaces"]] == ["eth2"]
     assert ifaces["interfaces"][0]["evidence_id"] == "iface:sw1:eth2"
+    assert ifaces["interfaces"][0]["rx_errors"] == 3
+    assert ifaces["interfaces"][0]["tx_dropped"] == 2
+    assert {"rx_packets", "tx_packets"}.isdisjoint(ifaces["interfaces"][0])
 
     nbrs = backend.get_ospf_neighbors("r1")
     assert nbrs["neighbors"][0]["evidence_id"] == "ospf_nbr:r1:10.255.0.2"
@@ -159,6 +180,8 @@ def test_all_10_tools_and_evidence_ids() -> None:
 
     bgp = backend.get_bgp_summary("r1")
     assert bgp["peers"][0]["evidence_id"] == "bgp:r1:172.16.0.2"
+    assert bgp["peers"][0]["pfx_rcd"] == 2
+    assert {"msg_rcvd", "msg_sent", "peer_uptime"}.isdisjoint(bgp["peers"][0])
 
     routes = backend.get_routes("r2", prefix="203.0.113.0/24")
     assert len(routes["routes"]) == 1

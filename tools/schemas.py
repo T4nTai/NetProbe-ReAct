@@ -207,8 +207,9 @@ class InterfaceRecord(_InputModel):
     flags: list[str]
     mtu: int
     master: str | None = None
-    rx_packets: int = 0
-    tx_packets: int = 0
+    # Validate legacy snapshots, but never serialize capture-order proxies.
+    rx_packets: int = Field(default=0, exclude=True)
+    tx_packets: int = Field(default=0, exclude=True)
     rx_errors: int = 0
     tx_errors: int = 0
     rx_dropped: int = 0
@@ -271,9 +272,10 @@ class BgpPeer(_InputModel):
     state: str | None = None
     pfx_rcd: int | None = None
     pfx_snt: int | None = None
-    msg_rcvd: int | None = None
-    msg_sent: int | None = None
-    peer_uptime: str | None = None
+    # Legacy input only, like InterfaceRecord's lifetime packet counters.
+    msg_rcvd: int | None = Field(default=None, exclude=True)
+    msg_sent: int | None = Field(default=None, exclude=True)
+    peer_uptime: str | None = Field(default=None, exclude=True)
 
 
 class BgpSummarySnapshot(_InputModel):
@@ -409,6 +411,7 @@ class SplitIndex(_InputModel):
 
 class Candidate(_OutputModel):
     node: NodeOrNone
+    interface: str | None = Field(default=None, min_length=1, max_length=64)
     confidence: float = Field(ge=0.0, le=1.0)
     reason: str
 
@@ -475,6 +478,8 @@ class Diagnosis(_OutputModel):
 
 class RuntimeMetrics(_OutputModel):
     tool_calls: int = Field(default=0, ge=0)
+    refused_calls: int = Field(default=0, ge=0)
+    preload_calls: int | None = Field(default=None, ge=0)
     latency_sec: float = Field(default=0.0, ge=0.0)
     prompt_tokens: int = Field(default=0, ge=0)
     completion_tokens: int = Field(default=0, ge=0)
@@ -504,6 +509,9 @@ class BenchmarkRun(_OutputModel):
     noise_level: NoiseLevel
     run_id: int = Field(ge=1)
     incident_ids: list[str] = Field(min_length=1)
+    protocol: str | None = None
+    model: str | None = None
+    temperature: float | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -524,6 +532,18 @@ class SearchLogsArgs(_OutputModel):
 
 class DeviceArgs(_OutputModel):
     device: DeviceName = Field(description="Lab device name, e.g. r1, sw1, h2.")
+
+
+class OspfDeviceArgs(_OutputModel):
+    device: Literal["r1", "r2", "r3", "r4", "r5"]
+
+
+class BgpDeviceArgs(_OutputModel):
+    device: Literal["r1", "isp"]
+
+
+class AclDeviceArgs(_OutputModel):
+    device: Literal[RouterName, "sw1"]
 
 
 class GetRoutesArgs(_OutputModel):

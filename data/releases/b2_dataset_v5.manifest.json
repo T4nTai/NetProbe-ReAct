@@ -1,0 +1,75 @@
+{
+  "design_sha256": "84b09f2d8241536f0ef36875115c801ff851dd365b23ac9abc089c9c7c0b3875",
+  "additional_qa": {
+    "distinct_log_multisets": {
+      "N0": 117,
+      "N1": 117,
+      "N2": 117
+    },
+    "distinct_timestamps": 117,
+    "symptom_counts": {
+      "degraded_or_alarm": 18,
+      "external_unreachable": 33,
+      "connectivity_loss": 35,
+      "suboptimal_routing": 31
+    },
+    "real_log_range": [
+      0,
+      121
+    ],
+    "fixed_window_seconds": 180
+  },
+  "smoke_passed": 9,
+  "dataset_version": 5,
+  "noise_generator_version": 4,
+  "alert_generator_version": 2,
+  "generated_on": "Ubuntu Containerlab",
+  "started_at_utc": "2026-12-20T14:12:51Z",
+  "finished_at_utc": "2026-12-20T15:16:26.017128+00:00",
+  "source_bundle_sha256": "80098640c57927e3f081e293742a2282d38ace215710961112583620bd539d4d",
+  "topology_sha256": "c8bda3bade57225fc8677af57b1e2296a16403dda50471a5d020cd4a8bb04931",
+  "incident_counts": {
+    "dev": 36,
+    "test": 81
+  },
+  "fault_counts": {
+    "dev": {
+      "link_down_remote": 4,
+      "no_fault": 4,
+      "bgp_tcp_blocked": 4,
+      "ospf_cost_misconfig": 4,
+      "ospf_mtu_mismatch": 4,
+      "acl_block_traffic": 4,
+      "ospf_timer_mismatch": 4,
+      "bgp_neighbor_misconfig": 4,
+      "link_down_local": 4
+    },
+    "test": {
+      "bgp_tcp_blocked": 9,
+      "bgp_neighbor_misconfig": 9,
+      "link_down_local": 9,
+      "ospf_timer_mismatch": 9,
+      "acl_block_traffic": 9,
+      "ospf_cost_misconfig": 9,
+      "ospf_mtu_mismatch": 9,
+      "no_fault": 9,
+      "link_down_remote": 9
+    }
+  },
+  "logs_per_incident": {
+    "N0": 200,
+    "N1": 500,
+    "N2": 5000
+  },
+  "qa_errors": 0,
+  "dev_test_config_overlap": 0,
+  "unique_incident_ids": 117,
+  "unique_noise_seeds": 117,
+  "lab_healthy_after_generation": true,
+  "lab_images": [
+    "b2-node:latest sha256:d22c68d7f5f58f7407b58301f799d1b5fe1472151e48f54d9553e5263bb1c29f",
+    "b2-frr:latest sha256:e46892e323f8e3ff13e981445943032e08028645098e1ecabed29b7f2b4c5eb8"
+  ],
+  "archive_file_count": 5035,
+  "archive_sha256": "bc636d1b9fe4f7d008ab22251bdf2b4464326276cded4253f53055a5256c1909"
+}

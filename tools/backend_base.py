@@ -113,7 +113,7 @@ class ToolBackend(ABC):
 
     @abstractmethod
     def get_interface_status(self, device: str) -> dict[str, Any]:
-        """Return interface link state, flags, MTU, and packet/error counters."""
+        """Return interface link state, flags, MTU, errors and drops."""
 
     @abstractmethod
     def get_ospf_neighbors(self, device: str) -> dict[str, Any]:

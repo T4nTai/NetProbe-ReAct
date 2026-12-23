@@ -112,8 +112,7 @@ class ReplayBackend(ToolBackend):
             if not path.is_file():
                 return None
             payload = json.loads(path.read_text(encoding="utf-8"))
-            validate_public(relative, payload)
-            self._json_cache[relative] = payload
+            self._json_cache[relative] = validate_public(relative, payload)
         return self._json_cache[relative]
 
     def _load_logs(self) -> list[dict[str, Any]]:

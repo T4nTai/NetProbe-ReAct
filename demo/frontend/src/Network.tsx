@@ -159,9 +159,17 @@ type DeviceData = {
   status: Health;
   active: boolean;
   visited: boolean;
+  checking: boolean;
+  cause: boolean;
   target: boolean;
 };
-type WireData = { link: Link; health: Health; labels: string; active: boolean };
+type WireData = {
+  link: Link;
+  health: Health;
+  labels: string;
+  active: boolean;
+  traced: boolean;
+};
 type DeviceNode = Node<DeviceData, "device">;
 type Wire = Edge<WireData, "wire">;
 function NodeView({ id, data }: NodeProps<DeviceNode>) {
@@ -172,9 +180,16 @@ function NodeView({ id, data }: NodeProps<DeviceNode>) {
         data.status +
         (data.active ? " active" : "") +
         (data.visited ? " visited" : "") +
+        (data.checking ? " checking" : "") +
+        (data.cause ? " cause" : "") +
         (data.target ? " target" : "")
       }
-      title={upper(id) + " · " + titles[data.status]}
+      title={
+        upper(id) +
+        " · " +
+        titles[data.status] +
+        (data.cause ? " · Nghi vấn hàng đầu" : "")
+      }
     >
       <Handle type="target" position={Position.Left} isConnectable={false} />
       <DeviceArt id={id} />
@@ -218,7 +233,11 @@ function WireView({
   return (
     <g
       className={
-        "wire " + health + (bgp ? " bgp" : "") + (active ? " active" : "")
+        "wire " +
+        health +
+        (bgp ? " bgp" : "") +
+        (active ? " active" : "") +
+        (data?.traced ? " traced" : "")
       }
     >
       <title>
@@ -257,6 +276,9 @@ type Props = {
   wire: (i: number) => void;
   target?: string;
   visited: string[];
+  checking?: string[];
+  cause?: string;
+  traced?: number[];
 };
 function Canvas({
   config: c,
@@ -267,6 +289,9 @@ function Canvas({
   wire,
   target,
   visited,
+  checking,
+  cause,
+  traced,
 }: Props) {
   const [labels, setLabels] = useState("subnet");
   const [menu, setMenu] = useState(false);
@@ -292,12 +317,14 @@ function Canvas({
           data: {
             active: id === selected && edge < 0,
             visited: visited.includes(id),
+            checking: !!checking?.includes(id),
+            cause: cause === id,
             target: id === target,
             status: deviceState(c, f, id),
           },
         };
       }),
-    [c, f, selected, edge, target, visited],
+    [c, f, selected, edge, target, visited, checking, cause],
   );
   useEffect(() => setNodes(update), [update, setNodes]);
   useEffect(() => {
@@ -323,7 +350,13 @@ function Canvas({
     source: link.a.split(":")[0],
     target: link.b.split(":")[0],
     ariaLabel: short(link.a) + " ↔ " + short(link.b),
-    data: { link, labels, health: linkState(link, f), active: edge === i },
+    data: {
+      link,
+      labels,
+      health: linkState(link, f),
+      active: edge === i,
+      traced: !!traced?.includes(i),
+    },
   }));
   return (
     <div ref={container} className={"canvas" + (expanded ? " expanded" : "")}>

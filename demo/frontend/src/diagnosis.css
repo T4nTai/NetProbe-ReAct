@@ -1,0 +1,368 @@
+.lab-diagnosis {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.lab-diagnosis .notice {
+  margin: 0;
+}
+.diag-controls,
+.systems,
+.provider,
+.meter > div,
+.meter p,
+.invest-key,
+.evidence button,
+.blank-steps {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.diag-controls,
+.systems,
+.invest-key {
+  flex-wrap: wrap;
+}
+.diag-controls {
+  padding: 13px 16px;
+  justify-content: space-between;
+}
+.provider,
+.blank-steps {
+  flex-direction: column;
+}
+.provider {
+  align-items: flex-start;
+  gap: 1px;
+  font-size: 12px;
+  margin-left: 6px;
+  color: var(--sub);
+}
+.provider b {
+  font-weight: 600;
+  color: var(--text);
+}
+.lab-diagnosis small,
+.blank-steps,
+.meter,
+.diag-body p,
+.diag-body details {
+  color: var(--sub);
+  font-size: 12px;
+}
+.systems .playback {
+  background: var(--lilac);
+  color: var(--purple);
+  border-color: transparent;
+}
+.investigation-grid.workspace {
+  grid-template-columns: minmax(0, 1fr) clamp(370px, 30vw, 460px);
+  --height: clamp(500px, 37vw, 630px);
+}
+.investigation {
+  display: flex;
+  flex-direction: column;
+  height: var(--height);
+}
+.investigation-grid .map,
+.investigation,
+.diag-body section,
+.diag-controls > * {
+  min-width: 0;
+}
+.investigation-grid .bar,
+.compare .bar {
+  flex-wrap: wrap;
+  padding: 12px 17px;
+  min-height: 50px;
+}
+.run-badge {
+  border-radius: 6px;
+  background: var(--muted);
+  color: var(--sub);
+  font-size: 12px;
+  padding: 4px 9px;
+  font-weight: 600;
+}
+.run-badge.pending {
+  background: var(--light);
+  color: var(--blue);
+}
+.meter {
+  padding: 10px 16px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--line);
+  background: var(--canvas);
+}
+.meter > div,
+.meter p {
+  padding: 2px 0;
+}
+.meter > div > :last-child {
+  margin-left: auto;
+}
+.meter b,
+.meter strong {
+  color: var(--text);
+}
+.meter p {
+  color: var(--blue);
+}
+.meter small {
+  display: block;
+  font-size: 11px;
+  margin-top: 4px;
+}
+.meter progress {
+  appearance: none;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--line);
+  display: block;
+  height: 7px;
+  margin: 6px 0;
+}
+.meter progress::-webkit-progress-bar {
+  background: var(--line);
+}
+.meter progress::-webkit-progress-value {
+  background: var(--blue);
+  border-radius: 6px;
+}
+.meter progress::-moz-progress-bar {
+  background: var(--blue);
+}
+.steps {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  scrollbar-width: thin;
+}
+.blank-steps {
+  justify-content: center;
+  text-align: center;
+  padding: 26px;
+  height: 100%;
+  font-size: 13px;
+}
+.blank-steps b {
+  font-size: 15px;
+  color: var(--text);
+}
+.blank-steps svg {
+  color: var(--blue);
+  width: 44px;
+  height: 44px;
+  padding: 11px;
+  background: var(--light);
+  border-radius: 14px;
+  margin-bottom: 4px;
+}
+.steps .call {
+  padding: 11px 14px;
+  font-size: 12px;
+  gap: 8px;
+}
+.steps .call span {
+  margin: 0;
+  font-size: 11px;
+}
+.steps .call small {
+  margin-left: auto;
+  white-space: nowrap;
+  font-size: 11px;
+}
+.steps code,
+.diag-body,
+.provider {
+  overflow-wrap: anywhere;
+}
+.steps .selected,
+.steps .selected:hover:enabled,
+.step-info {
+  color: var(--blue);
+  background: var(--light);
+}
+.step-info {
+  font-size: 12px;
+  padding: 9px 14px;
+  max-height: 42%;
+  overflow: auto;
+}
+.step-info summary {
+  cursor: pointer;
+}
+.step-info .evidence {
+  padding-top: 7px;
+  overflow-wrap: anywhere;
+}
+.step-info pre {
+  white-space: pre-wrap;
+  color: var(--text);
+  font-size: 11px;
+  margin: 8px 0;
+}
+.invest-key {
+  border-top: 1px solid var(--line);
+  padding: 10px 18px;
+  gap: 16px;
+  color: var(--sub);
+  font-size: 12px;
+}
+.invest-key span:before {
+  content: "";
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border: 2px solid var(--blue);
+  margin-right: 6px;
+  border-radius: 4px;
+  vertical-align: -1px;
+}
+.invest-key span:nth-child(2):before {
+  border: dashed 1.5px var(--purple);
+}
+.invest-key span:last-child:before {
+  border-color: var(--danger);
+}
+.unit.checking.checking:before {
+  border: 2px solid var(--blue);
+  background: var(--light);
+  animation: invest-pulse 1.4s infinite;
+}
+.unit.cause.cause:before {
+  border: 3px solid var(--danger);
+  background: var(--pink);
+  box-shadow: 0 0 0 6px #f0355017;
+}
+.unit.cause b {
+  color: var(--danger);
+}
+.wire.traced .react-flow__edge-path {
+  stroke-width: 5px;
+  stroke: var(--blue);
+  stroke-dasharray: 12 5;
+  animation: invest-flow 0.8s infinite linear;
+}
+@keyframes invest-pulse {
+  50% {
+    box-shadow: 0 0 0 10px #2872f52a;
+  }
+}
+@keyframes invest-flow {
+  to {
+    stroke-dashoffset: -17;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .unit.checking.checking:before,
+  .wire.traced .react-flow__edge-path {
+    animation: none;
+  }
+}
+.scroll-table {
+  overflow: auto;
+}
+.compare table {
+  width: 100%;
+  white-space: nowrap;
+  text-align: left;
+  font-size: 13px;
+}
+.compare th,
+.compare td {
+  padding: 11px 17px;
+  border-bottom: 1px solid var(--line);
+}
+.compare th {
+  background: var(--muted);
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--sub);
+}
+.compare tbody tr {
+  cursor: pointer;
+}
+.compare tbody tr:hover,
+.compare .chosen {
+  background: var(--light);
+}
+.diag-body small {
+  display: block;
+  margin-top: 8px;
+}
+.diag-body h4:not(:first-child) {
+  margin-top: 22px;
+}
+.diag-body summary {
+  cursor: pointer;
+  color: var(--text);
+  padding: 8px 0;
+}
+.diag-body p {
+  font-size: 13px;
+  line-height: 1.65;
+  margin-top: 6px;
+}
+.diag-body pre {
+  background: var(--muted);
+  padding: 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  white-space: pre-wrap;
+  margin: 10px 0;
+  max-height: 220px;
+  overflow: auto;
+}
+.evidence button {
+  text-align: left;
+  max-width: 100%;
+  color: var(--blue);
+}
+.evidence button[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+@media (max-width: 970px) {
+  .investigation-grid.workspace {
+    grid-template-columns: 1fr;
+    --height: clamp(420px, 62vw, 535px);
+  }
+  .investigation {
+    height: 440px;
+  }
+  .steps {
+    flex: auto;
+  }
+  .systems .provider {
+    margin-left: 0;
+  }
+}
+@media (max-width: 710px) {
+  .diag-controls {
+    padding: 12px;
+  }
+  .systems {
+    gap: 6px;
+  }
+  .provider {
+    margin: 6px 0;
+  }
+  .invest-key {
+    gap: 8px;
+    padding: 9px;
+    font-size: 11px;
+  }
+  .investigation-grid.workspace {
+    --height: 390px;
+  }
+  .lab-diagnosis .bar {
+    padding: 12px;
+  }
+  .steps .call {
+    padding: 10px;
+    font-size: 11px;
+  }
+  .investigation-grid .map .canvas {
+    padding-bottom: 75px;
+  }
+}

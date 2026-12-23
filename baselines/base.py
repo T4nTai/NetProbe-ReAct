@@ -43,12 +43,17 @@ class SystemOutput:
     extra_observed_ids: set[str] = field(default_factory=set)
     # Free-form run details worth keeping (e.g. how many log lines B1-log had to drop).
     metadata: dict[str, Any] = field(default_factory=dict)
+    # Single-shot prompts may omit some retrieved IDs to fit the context window.
+    prompt_only: bool = False
+    preload_calls: int = 0
 
 
 class DiagnosisSystem(ABC):
     """Base class for all systems. Subclasses set ``name`` and implement ``diagnose``."""
 
     name: str = ""
+    protocol: str = "session-v1"
+    benchmark_model: str | None = None
 
     def prepare(self) -> None:  # noqa: B027 - optional hook
         """Check prerequisites before a run; raise ``FatalSystemError`` if the system can't run."""
@@ -71,13 +76,19 @@ def _b0() -> DiagnosisSystem:
     return PlaybookBaseline()
 
 
-def _b1(include_logs: bool) -> Callable[[], DiagnosisSystem]:
+def _b1(logs_only: bool) -> Callable[[], DiagnosisSystem]:
     def factory() -> DiagnosisSystem:
         from baselines.b1_single_shot import SingleShotBaseline
 
-        return SingleShotBaseline(include_logs=include_logs)
+        return SingleShotBaseline(logs_only=logs_only)
 
     return factory
+
+
+def _a2() -> DiagnosisSystem:
+    from agent.a2_react import A2
+
+    return A2()
 
 
 def _e2() -> DiagnosisSystem:
@@ -89,8 +100,9 @@ def _e2() -> DiagnosisSystem:
 SYSTEM_FACTORIES: dict[str, Callable[[], DiagnosisSystem]] = {
     "H0": _h0,
     "B0": _b0,
-    "B1": _b1(include_logs=False),
-    "B1-log": _b1(include_logs=True),
+    "B1": _b1(logs_only=False),
+    "B1-log": _b1(logs_only=True),
+    "A2": _a2,
     "E2": _e2,
 }
 

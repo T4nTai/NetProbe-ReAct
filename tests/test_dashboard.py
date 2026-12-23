@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from threading import Event
 from unittest.mock import Mock
 
 import pytest
@@ -139,20 +140,68 @@ def test_control_cannot_overlap_or_bypass_recovery(monkeypatch):
     lab.wait_healthy.return_value = True
     injector = Mock()
     monkeypatch.setattr(ui_control, "make_injector", lambda _: injector)
-    monkeypatch.setattr(ui_control, "HOLD_SECONDS", 0.2)
     ctrl = ui_control.Control(lab)
-    ctrl.request("link_down_remote")
-    with pytest.raises(ValueError):
-        ctrl.request("link_down_local")
-    ctrl.job.join(2)
-    assert ctrl.status()["phase"] == "done"
-    injector.revert.assert_called_once_with(lab)
-    injector.revert.side_effect = RuntimeError()
-    ctrl.request("link_down_remote")
-    ctrl.job.join(2)
+    waiting = Event()
+    original_wait = ctrl.stop.wait
+
+    def record_wait(timeout=None):
+        assert timeout is None
+        waiting.set()
+        return original_wait(timeout)
+
+    monkeypatch.setattr(ctrl.stop, "wait", record_wait)
+    for fail in (False, True):
+        waiting.clear()
+        ctrl.request("link_down_remote")
+        try:
+            assert waiting.wait(2)
+            assert ctrl.status() == {"phase": "active", "fault": "link_down_remote"}
+            with pytest.raises(ValueError):
+                ctrl.request("link_down_local")
+            assert injector.revert.call_count == int(fail)
+        finally:
+            ctrl.request("restore")
+            ctrl.job.join(2)
+        assert ctrl.status()["phase"] == ("failed" if fail else "done")
+        assert not ctrl.job.is_alive()
+        if not fail:
+            injector.revert.assert_called_once_with(lab)
+            injector.revert.side_effect = RuntimeError()
     assert ctrl.status()["phase"] == "failed"
     with pytest.raises(ValueError):
         ctrl.request("link_down_remote")
+
+
+@pytest.mark.parametrize("manual", [True, False])
+def test_live_fault_survives_disconnect_until_restore_or_shutdown(monkeypatch, manual):
+    lab = Mock()
+    lab.check_healthy.return_value = (True, "ok")
+    lab.exec.return_value.stdout = " mtu 1500 state UP "
+    lab.wait_healthy.return_value = True
+    injector = Mock()
+    ctrl = ui_control.Control(lab)
+    monkeypatch.setattr(ui_control, "make_injector", lambda _: injector)
+    monkeypatch.setattr(dashboard.sys, "platform", "linux")
+    monkeypatch.setattr(dashboard, "generating", lambda: False)
+    monkeypatch.setattr(dashboard, "Control", lambda: ctrl)
+    monkeypatch.setattr(dashboard, "live", lab_snapshot.simulation)
+    headers = {**ORIGIN, "X-NetProbe": "confirm"}
+    with TestClient(dashboard.create_app(True, True), headers=headers) as c:
+        assert c.post("/api/control/link_down_remote").status_code == 200
+        ctrl.job.join(0.1)
+        with c.websocket_connect("/api/stream/live") as ws:
+            assert ws.receive_json()["control"]["phase"] == "active"
+        assert c.get("/api/config").json()["controlState"]["phase"] == "active"
+        with c.websocket_connect("/api/stream/live") as ws:
+            frame = ws.receive_json()
+            assert frame["control"]["phase"] == "active" and not frame["remaining"]
+        injector.revert.assert_not_called()
+        if manual:
+            assert c.post("/api/control/restore").status_code == 200
+            ctrl.job.join(2)
+            assert ctrl.status()["phase"] == "done"
+    assert ctrl.status()["phase"] == "done"
+    injector.revert.assert_called_once_with(lab)
 
 
 def test_generation_lock_and_control_origins(monkeypatch):

@@ -438,7 +438,9 @@ class PlaybookBaseline(DiagnosisSystem):
     # ------------------------------------------------------------------ output
 
     def _to_diagnosis(self, f: Finding, ping_evidence: list[tuple[str, str]]) -> Diagnosis:
-        candidates = [{"node": f.node, "confidence": 0.8, "reason": f.reason}]
+        candidates = [
+            {"node": f.node, "interface": f.iface or None, "confidence": 0.8, "reason": f.reason}
+        ]
         if f.secondary and f.secondary != f.node:
             candidates.append(
                 {"node": f.secondary, "confidence": 0.2, "reason": "affected neighbour"}

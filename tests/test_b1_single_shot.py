@@ -194,7 +194,7 @@ def test_system_prompt_lists_every_fault_type() -> None:
     assert "Never invent IDs" in prompt
 
 
-def test_b1_prompt_has_snapshots_but_no_logs(incident: Path) -> None:  # noqa: F811
+def test_b1_prompt_has_all_telemetry(incident: Path) -> None:  # noqa: F811
     messages, observed, meta = SingleShotBaseline(False, FakeClient()).build_messages(
         _ctx(incident)
     )
@@ -204,34 +204,84 @@ def test_b1_prompt_has_snapshots_but_no_logs(incident: Path) -> None:  # noqa: F
         "## TOPOLOGY",
         "## INTERFACES",
         "## OSPF_NEIGHBORS",
+        "## OSPF_INTERFACES",
+        "## BGP_SUMMARY",
+        "## ROUTES",
         "## ACL",
         "## PING",
+        "## TRACEROUTE",
+        "## LOGS (500 of 500 lines",
     ):
         assert section in user
-    assert "## LOGS" not in user
+    assert meta["input_mode"] == "full"
+    assert "h1 cannot reach h2." in user
     assert {"topo:lab", "iface:sw1:eth2", "acl:r1:FORWARD:1", "probe:ping:h1:h2"} <= observed
-    assert not any(e.startswith("log:") for e in observed)
+    assert sum(e.startswith("log:") for e in observed) == 500
     assert '"raw"' not in user  # raw probe output is dropped to save tokens
     assert meta["prompt_tokens_estimate"] > 0
 
 
-def test_b1_log_prompt_includes_logs(incident: Path) -> None:  # noqa: F811
-    messages, observed, meta = SingleShotBaseline(True, FakeClient()).build_messages(
-        _ctx(incident, "N1")
-    )
-    assert "## LOGS (500 of 500 lines" in messages[1]["content"]
+def test_b1_log_uses_only_log_evidence(incident: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    ctx = _ctx(incident, "N1")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("B1-log must not read non-log telemetry")
+
+    for method in (
+        "get_topology",
+        "get_interface_status",
+        "get_ospf_neighbors",
+        "get_ospf_interface",
+        "get_bgp_summary",
+        "get_routes",
+        "get_acl",
+        "ping",
+        "traceroute",
+    ):
+        monkeypatch.setattr(ctx.session.backend, method, forbidden)
+    messages, observed, meta = get_system("B1-log").build_messages(ctx)
+    user = messages[1]["content"]
+    assert user.startswith("## LOGS (500 of 500 lines")
+    assert "h1 cannot reach h2." not in user
+    assert "## ALERT" not in user and "topo:lab" not in messages[0]["content"]
+    assert messages[0]["content"] == build_system_prompt()
+    assert meta["input_mode"] == "logs_only"
     assert meta["log_lines_kept"] == 500 and meta["log_lines_dropped"] == 0
-    assert sum(e.startswith("log:") for e in observed) == 500
+    assert len(observed) == 500 and all(e.startswith("log:") for e in observed)
 
 
-def test_b1_log_truncates_to_budget(incident: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    monkeypatch.setenv("LLM_MAX_PROMPT_TOKENS", "30000")
-    system = SingleShotBaseline(True, FakeClient())
-    messages, _, meta = system.build_messages(_ctx(incident, "N2"))
+@pytest.mark.parametrize("logs_only", [False, True])
+def test_log_truncation_and_observed_ids(incident: Path, monkeypatch, logs_only: bool) -> None:  # noqa: F811
+    monkeypatch.setenv("LLM_MAX_PROMPT_TOKENS", "40000")
+    system = SingleShotBaseline(logs_only, FakeClient())
+    messages, observed, meta = system.build_messages(_ctx(incident, "N2"))
     assert 0 < meta["log_lines_kept"] < 5000
     assert meta["log_lines_dropped"] == 5000 - meta["log_lines_kept"]
-    assert "far from the incident window were omitted" in messages[1]["content"]
-    assert count_tokens(messages[0]["content"] + messages[1]["content"]) <= 30000
+    assert "lines omitted for context limit" in messages[1]["content"]
+    assert count_tokens(messages[0]["content"] + messages[1]["content"]) <= 40000
+    log_lines = messages[1]["content"].split("## LOGS (")[1].splitlines()[1:]
+    assert len(log_lines) == meta["log_lines_kept"]
+    assert {row.split()[0] for row in log_lines} == {i for i in observed if i.startswith("log:")}
+
+
+@pytest.mark.parametrize("logs_only", [False, True])
+def test_no_request_without_room_for_logs(incident: Path, monkeypatch, logs_only: bool) -> None:  # noqa: F811
+    monkeypatch.setenv("LLM_MAX_PROMPT_TOKENS", "100")
+    client = FakeClient()
+    with pytest.raises(ValueError, match="no room for logs"):
+        SingleShotBaseline(logs_only, client).diagnose(_ctx(incident))
+    assert not client.requests
+
+
+def test_missing_input_does_not_silently_change_baseline(incident: Path, monkeypatch) -> None:  # noqa: F811
+    ctx = _ctx(incident)
+    backend = ctx.session.backend
+    monkeypatch.setattr(backend, "get_acl", lambda device: {"error": "unavailable"})
+    with pytest.raises(RuntimeError, match="Cannot collect get_acl"):
+        get_system("B1").build_messages(ctx)
+    monkeypatch.setattr(backend, "search_logs", lambda **kw: {"error": "unavailable"})
+    with pytest.raises(RuntimeError, match="Cannot collect search_logs"):
+        get_system("B1-log").build_messages(ctx)
 
 
 def test_select_logs_prefers_severity_then_incident_window() -> None:
@@ -341,9 +391,12 @@ def test_registry_and_runner_metadata(incident: Path, tmp_path: Path) -> None:  
         (run_dir / "inc_0001.json").read_text(encoding="utf-8")
     )
     assert record.runtime_metrics.total_tokens == 1050
-    assert "iface:sw1:eth2" in record.runtime_metrics.observed_evidence_ids
+    observed = record.runtime_metrics.observed_evidence_ids
+    assert "iface:sw1:eth2" not in observed
+    assert len(observed) == NOISE_TARGETS["N0"] and all(i.startswith("log:") for i in observed)
     meta = json.loads((run_dir / "inc_0001.meta.jsonl").read_text(encoding="utf-8"))
     assert meta["log_lines_total"] == NOISE_TARGETS["N0"]
+    assert meta["input_version"] == 2 and meta["input_mode"] == "logs_only"
 
 
 @pytest.mark.skipif(not (DEV_DIR / "index.json").is_file(), reason="data/dev not extracted")
@@ -351,6 +404,7 @@ def test_real_dev_prompt_fits_context() -> None:
     inc = DEV_DIR / "inc_0001"
     _, _, b1 = SingleShotBaseline(False, FakeClient()).build_messages(_ctx(inc, "N2"))
     _, _, b1_log = SingleShotBaseline(True, FakeClient()).build_messages(_ctx(inc, "N2"))
-    assert b1["prompt_tokens_estimate"] < 30000
+    assert b1["prompt_tokens_estimate"] <= 60000
+    assert b1["log_lines_dropped"] > 0
     assert b1_log["prompt_tokens_estimate"] <= 60000
     assert b1_log["log_lines_dropped"] > 0  # N2 does not fit and must be truncated

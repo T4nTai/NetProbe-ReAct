@@ -1,7 +1,6 @@
 """Optional, local-only smoke fault controls for a dedicated Ubuntu lab."""
 
 import threading
-import time
 
 from datagen.collector import _collect_ospf_interface
 from datagen.injectors.faults import make_injector
@@ -9,7 +8,6 @@ from datagen.lab_exec import LabExecutor
 from datagen.scenarios import get_smoke_scenarios
 
 CASES = {s.fault_type: s for s in get_smoke_scenarios() if s.fault_type != "no_fault"}
-HOLD_SECONDS = 60
 
 
 class Control:
@@ -27,6 +25,8 @@ class Control:
     def request(self, action):
         with self.lock:
             if action == "restore":
+                if self.state["phase"] == "active":
+                    self.state["phase"] = "restoring"
                 self.stop.set()
                 return
             if action not in CASES or self.state["phase"] not in ("idle", "done", "rejected"):
@@ -36,9 +36,9 @@ class Control:
             self.job = threading.Thread(target=self._run, args=(CASES[action],), daemon=False)
             self.job.start()
 
-    def _phase(self, phase, **fields):
+    def _phase(self, phase):
         with self.lock:
-            self.state = {"phase": phase, "fault": self.state["fault"], **fields}
+            self.state = {"phase": phase, "fault": self.state["fault"]}
 
     def _run(self, spec):
         lab = self.lab
@@ -73,8 +73,12 @@ class Control:
         failed = False
         try:
             injector.inject(lab)
-            self._phase("active", until=time.time() + HOLD_SECONDS)
-            self.stop.wait(HOLD_SECONDS)
+            # The dashboard owns the fault across tabs and reconnects. A manual
+            # restore or a graceful server shutdown releases this worker.
+            with self.lock:
+                if not self.stop.is_set():
+                    self.state["phase"] = "active"
+            self.stop.wait()
         except Exception:
             failed = True
         finally:

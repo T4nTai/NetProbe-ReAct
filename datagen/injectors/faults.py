@@ -322,10 +322,9 @@ class OspfMtuMismatchInjector(FaultInjector):
         iface = self.spec.root_cause_interface
         assert iface is not None
         primary = [f"iface:{dev}:{iface}", f"ospf_if:{dev}:{iface}"]
-        supporting = (
-            real_log_ids_by_device.get(dev, [])[:8]
-            + [eid for eid in available_ids if eid.startswith((f"ospf_nbr:{dev}:", "probe:"))]
-        )
+        supporting = real_log_ids_by_device.get(dev, [])[:8] + [
+            eid for eid in available_ids if eid.startswith((f"ospf_nbr:{dev}:", "probe:"))
+        ]
         return {
             "required_groups": _filter_groups([primary], available_ids),
             "supporting_ids": _filter_existing(sorted(set(supporting)), available_ids),
@@ -403,10 +402,9 @@ class OspfTimerMismatchInjector(FaultInjector):
         iface = self.spec.root_cause_interface
         assert iface is not None
         primary = [f"ospf_if:{dev}:{iface}"]
-        supporting = (
-            real_log_ids_by_device.get(dev, [])[:8]
-            + [eid for eid in available_ids if eid.startswith((f"ospf_nbr:{dev}:", "probe:"))]
-        )
+        supporting = real_log_ids_by_device.get(dev, [])[:8] + [
+            eid for eid in available_ids if eid.startswith((f"ospf_nbr:{dev}:", "probe:"))
+        ]
         return {
             "required_groups": _filter_groups([primary], available_ids),
             "supporting_ids": _filter_existing(sorted(set(supporting)), available_ids),
@@ -495,10 +493,9 @@ class BgpNeighborMisconfigInjector(FaultInjector):
         dev = self.spec.root_cause_node
         peer_ip = BGP_PEER_INFO[dev]["peer_ip"]
         primary = [f"bgp:{dev}:{peer_ip}", f"bgp:{dev}:summary"]
-        supporting = (
-            real_log_ids_by_device.get(dev, [])[:8]
-            + [eid for eid in available_ids if eid.startswith(("bgp:", "probe:ping:"))]
-        )
+        supporting = real_log_ids_by_device.get(dev, [])[:8] + [
+            eid for eid in available_ids if eid.startswith(("bgp:", "probe:ping:"))
+        ]
         return {
             "required_groups": _filter_groups([primary], available_ids),
             "supporting_ids": _filter_existing(sorted(set(supporting)), available_ids),
@@ -526,14 +523,34 @@ class BgpTcpBlockedInjector(FaultInjector):
         dev = self.spec.root_cause_node
         chain = str(self.spec.params.get("chain", "INPUT")).upper()
         target = str(self.spec.params.get("target", "DROP")).upper()
-        lab.exec(dev, f"iptables -I {chain} -p tcp --dport 179 -j {target}", check=True)
-        lab.exec(dev, f"iptables -I {chain} -p tcp --sport 179 -j {target}", check=True)
+        scope = self.spec.params.get("scope", "any")
+        if chain not in ("INPUT", "OUTPUT") or target not in ("DROP", "REJECT"):
+            raise ValueError("Invalid BGP filter chain or target")
+        if scope not in ("any", "peer", "pair"):
+            raise ValueError("Invalid BGP filter scope")
+        match = []
+        if scope == "peer":
+            match = ["-s" if chain == "INPUT" else "-d", BGP_PEER_INFO[dev]["peer_ip"]]
+        elif scope == "pair":
+            peer = BGP_PEER_INFO[dev]
+            local_ip = BGP_PEER_INFO[peer["peer_node"]]["peer_ip"]
+            src, dst = peer["peer_ip"], local_ip
+            if chain == "OUTPUT":
+                src, dst = dst, src
+            match = ["-s", src, "-d", dst]
+        for port in ("--dport", "--sport"):
+            lab.exec(
+                dev,
+                ["iptables", "-I", chain, *match, "-p", "tcp", port, "179", "-j", target],
+                check=True,
+            )
         return {
             "target_device": dev,
             "protocol": "tcp",
             "port": 179,
             "chain": chain,
             "action": target,
+            "scope": scope,
         }
 
     def wait_for_effect(self, lab: LabExecutor, timeout: int = 35) -> bool:
@@ -561,10 +578,9 @@ class BgpTcpBlockedInjector(FaultInjector):
             [f"acl:{dev}:{chain}:1", f"acl:{dev}:{chain}:2"],
             [f"bgp:{dev}:{peer_ip}", f"bgp:{dev}:summary"],
         ]
-        supporting = (
-            real_log_ids_by_device.get(dev, [])[:8]
-            + [eid for eid in available_ids if eid.startswith(("bgp:", "probe:ping:"))]
-        )
+        supporting = real_log_ids_by_device.get(dev, [])[:8] + [
+            eid for eid in available_ids if eid.startswith(("bgp:", "probe:ping:"))
+        ]
         return {
             "required_groups": _filter_groups(groups, available_ids),
             "supporting_ids": _filter_existing(sorted(set(supporting)), available_ids),

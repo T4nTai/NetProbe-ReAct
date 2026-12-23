@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import itertools
+import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -19,6 +20,7 @@ from tools.replay_backend import ReplayBackend, list_incidents
 
 ROOT = Path(__file__).resolve().parents[1]
 DEV = ROOT / "data" / "dev"
+DEV_V4 = ROOT / "data" / "v4" / "dev"
 DESIGN = BASELINE_TOPOLOGY["nodes"]
 SCENARIOS = {s.fault_type: s for s in get_smoke_scenarios() if s.fault_type != "no_fault"}
 PAIRS = [
@@ -54,14 +56,17 @@ def topology():
 TOPOLOGY = topology()
 
 
-def incidents():
-    if not (DEV / "index.json").is_file():
+def incidents(version="v3"):
+    root = DEV_V4 if version == "v4" else DEV
+    if not (root / "index.json").is_file():
         return {}
+    pattern = r"inc_[0-9a-f]{32}" if version == "v4" else r"inc_\d{4}"
     return {
         p.name: p
-        for p in list_incidents(DEV)
-        if p.name.startswith("inc_")
-        and p.resolve().parent == DEV.resolve()
+        for p in list_incidents(root)
+        if re.fullmatch(pattern, p.name)
+        and p.parent == root
+        and p.resolve() == root.resolve() / p.name
         and (p / "alert.json").is_file()
     }
 

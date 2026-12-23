@@ -5,18 +5,24 @@ from __future__ import annotations
 import json
 import re
 import sys
+from collections import Counter
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 from datagen.alert_gen import ALERT_GENERATOR_VERSION, generate_alert
 from datagen.collector import extract_snapshot_evidence_ids
+from datagen.injectors.base import FAULT_TYPES, ScenarioSpec
+from datagen.injectors.faults import BGP_PEER_INFO
 from datagen.lab_exec import ACL_DEVICES, ALL_NODES, BGP_ROUTERS, OSPF_ROUTERS, ROUTERS
 from datagen.noise_gen import LEGACY_TARGETS, NOISE_GENERATOR_VERSION, NOISE_TARGETS, _parse_iso
+from datagen.scenarios import BGP_INTERFACES, build_disjoint_dev_test_catalog
+from datagen.v5_design import OSPF_KEYS, VERSION, scenario_digest, validate_design
 from tools.schemas import Label
 from tools.telemetry_validation import validate_log, validate_public
 
 ALLOWED_LOG_SOURCES = frozenset({"frr", "ip_monitor"})
+BGP_TYPES = ("bgp_neighbor_misconfig", "bgp_tcp_blocked")
 FRR_XREF_TAG_RE = re.compile(r"^\[[A-Z0-9]{5}-[A-Z0-9]{5}\]")
 
 
@@ -234,10 +240,10 @@ def _validate_incident(inc_dir: Path) -> list[str]:
             errors.append(f"acl_block_traffic on {dev} has no hit packets (pkts=0) in FORWARD rule")
     elif label["fault_type"] == "bgp_tcp_blocked":
         dev = label["root_cause_node"]
-        chain = str(label.get("fault_params", {}).get("chain", "INPUT")).upper()
+        _, chain, target, scope = _config_signature(label)
         rules = snapshots["acl"].get(dev, {}).get("chains", {}).get(chain, {}).get("rules", [])
-        if not rules:
-            errors.append(f"bgp_tcp_blocked on {dev} missing {chain} DROP/REJECT rules in snapshot")
+        if not _matches_bgp_rules(dev, chain, target, scope, rules):
+            errors.append(f"bgp_tcp_blocked on {dev} missing {chain} {target} {scope} TCP/179")
     elif label["fault_type"] == "no_fault":
         for k, pdata in probes["ping"].items():
             if pdata.get("loss_pct", 100.0) > 0.0:
@@ -246,16 +252,76 @@ def _validate_incident(inc_dir: Path) -> list[str]:
     return errors
 
 
+def _matches_bgp_rules(
+    node: str, chain: str, target: str, scope: str, rules: list[dict[str, Any]]
+) -> bool:
+    """Confirm both injected port directions and the actual IP filter in the snapshot."""
+    if scope not in ("any", "peer", "pair") or chain not in ("INPUT", "OUTPUT"):
+        return False
+    peer = BGP_PEER_INFO[node]["peer_ip"]
+    local = BGP_PEER_INFO[BGP_PEER_INFO[node]["peer_node"]]["peer_ip"]
+    remote_match = peer if scope in ("peer", "pair") else "0.0.0.0/0"
+    local_match = local if scope == "pair" else "0.0.0.0/0"
+    source, dest = (remote_match, local_match) if chain == "INPUT" else (local_match, remote_match)
+    if len(rules) != 2:
+        return False
+    ports = set()
+    for rule in rules:
+        if (
+            rule["prot"] == "tcp"
+            and rule["target"] == target
+            and rule["source"].removesuffix("/32") == source
+            and rule["destination"].removesuffix("/32") == dest
+        ):
+            matches = {"spt:179", "dpt:179"}.intersection(rule["extra"].split())
+            if len(matches) != 1:
+                return False
+            ports.update(matches)
+    return {"spt:179", "dpt:179"} <= ports
+
+
+def scenario_label(spec: ScenarioSpec) -> dict[str, Any]:
+    """Project a planned scenario onto the fields used by split QA."""
+    return {
+        "scenario_key": spec.scenario_key,
+        "fault_type": spec.fault_type,
+        "root_cause_node": spec.root_cause_node,
+        "root_cause_interface": spec.root_cause_interface,
+        "fault_params": spec.params,
+    }
+
+
 def _config_signature(label: dict[str, Any]) -> tuple[Any, ...]:
-    """Canonical config signature to ensure zero overlap between dev and test splits."""
+    """Group mirrored BGP faults together, including planned and captured parameter names."""
     ftype = label.get("fault_type")
     node = label.get("root_cause_node")
     iface = label.get("root_cause_interface")
     if ftype == "no_fault":
         # Independent healthy captures are distinguished by their private scenario key.
         return (ftype, label.get("scenario_key"))
-    if ftype in ("acl_block_traffic", "bgp_neighbor_misconfig", "bgp_tcp_blocked"):
-        # Stronger guarantee: even the root-cause node itself is disjoint between dev and test
+    if ftype in BGP_TYPES:
+        if node not in BGP_INTERFACES or iface != BGP_INTERFACES[node]:
+            raise ValueError(f"Unexpected BGP endpoint {node}/{iface}")
+        params = label["fault_params"]
+        if ftype == "bgp_neighbor_misconfig":
+            mode = params["mode"]
+            if mode == "neighbor_shutdown":
+                return (ftype, mode)
+            asn = params.get("injected_remote_as", params.get("bad_as"))
+            if mode != "wrong_as" or type(asn) is not int or not 1 <= asn < 2**32 - 1:
+                raise ValueError("Invalid BGP mode or ASN")
+            if asn == BGP_PEER_INFO[node]["peer_as"]:
+                raise ValueError("Wrong ASN matches the actual peer")
+            return (ftype, mode, asn)
+        chain = params["chain"].upper()
+        target = str(params.get("action", params.get("target"))).upper()
+        scope = params.get("scope", "any")
+        if chain not in ("INPUT", "OUTPUT") or target not in ("DROP", "REJECT"):
+            raise ValueError("Invalid TCP/179 chain or target")
+        if scope not in ("any", "peer", "pair"):
+            raise ValueError("Invalid TCP/179 scope")
+        return (ftype, chain, target, scope)
+    if ftype == "acl_block_traffic":
         return (ftype, node)
     return (ftype, node, iface)
 
@@ -282,28 +348,223 @@ def validate_index_no_leakage(split_dir: Path) -> list[str]:
     return errors
 
 
-def validate_split_disjointness(dev_dir: Path, test_dir: Path) -> list[str]:
-    """Verify ZERO config-signature overlap between dev and test splits."""
-    if not dev_dir.is_dir() or not test_dir.is_dir():
-        return []
-
-    dev_sigs: dict[tuple[Any, ...], str] = {}
-    for p in sorted(dev_dir.iterdir()):
-        lp = p / "label.json"
-        if p.is_dir() and lp.is_file():
-            lbl = json.loads(lp.read_text(encoding="utf-8"))
-            dev_sigs[_config_signature(lbl)] = p.name
-
-    errors: list[str] = []
-    for p in sorted(test_dir.iterdir()):
-        lp = p / "label.json"
-        if p.is_dir() and lp.is_file():
-            lbl = json.loads(lp.read_text(encoding="utf-8"))
-            sig = _config_signature(lbl)
-            if sig in dev_sigs:
+def _check_groups(
+    dev: dict[str, dict[str, Any]],
+    test: dict[str, dict[str, Any]],
+    *,
+    legacy_bgp: bool = False,
+) -> list[str]:
+    errors = []
+    dev_groups = {}
+    for split, labels in (("dev", dev), ("test", test)):
+        seen = set()
+        for key, label in labels.items():
+            try:
+                group = _config_signature(label)
+            except (KeyError, ValueError, TypeError, AttributeError) as exc:
+                errors.append(f"{split}/{key}: invalid configuration: {exc}")
+                continue
+            if group[0] in BGP_TYPES:
+                node = label["root_cause_node"]
+                if legacy_bgp:
+                    group = (group[0], node)
+                elif (node, group) in seen:
+                    errors.append(f"Duplicate BGP configuration in {split}/{key}: {node} {group}")
+                seen.add((node, group))
+            if split == "dev":
+                dev_groups[group] = key
+            elif group in dev_groups:
                 errors.append(
-                    f"Config overlap between dev/{dev_sigs[sig]} and test/{p.name}: {sig}"
+                    f"Config overlap between dev/{dev_groups[group]} and test/{key}: {group}"
                 )
+    return errors
+
+
+def location_counts(labels: list[dict[str, Any]]) -> dict[str, Counter[str]]:
+    """Count nodes by fault type. Healthy captures have no faulty node."""
+    counts: dict[str, Counter[str]] = {ft: Counter() for ft in FAULT_TYPES}
+    for label in labels:
+        counts[label["fault_type"]][label["root_cause_node"]] += 1
+    return counts
+
+
+def unseen_location_cases(dev: list[ScenarioSpec], test: list[ScenarioSpec]) -> list[ScenarioSpec]:
+    """Test slice where a fault type was never seen on that node during development."""
+    seen = {(s.fault_type, s.root_cause_node) for s in dev}
+    return [
+        s
+        for s in test
+        if s.fault_type != "no_fault" and (s.fault_type, s.root_cause_node) not in seen
+    ]
+
+
+def _check_balance(split: str, labels: list[dict[str, Any]], *, report: bool = False) -> list[str]:
+    errors = []
+    expected = 4 if split == "dev" else 9
+    counts = location_counts(labels)
+    for ft, nodes in counts.items():
+        total = nodes.total()
+        if total != expected:
+            errors.append(f"{split}/{ft}: expected {expected} cases, found {total}")
+        if not total or ft == "no_fault":
+            continue
+        if report:
+            majority = max(nodes.values()) / total
+            print(f"  {ft:26} {majority:6.1%}  {dict(sorted(nodes.items()))}")
+            if len(nodes) == 1 and ft != "link_down_remote":
+                print(f"[WARN] {split}/{ft}: only one node despite multiple possible locations")
+        if ft in BGP_TYPES:
+            if set(nodes) != set(BGP_ROUTERS) or max(nodes.values()) - min(nodes.values()) > 1:
+                errors.append(f"{split}/{ft}: unbalanced BGP endpoints {dict(nodes)}")
+    bgp = counts["bgp_neighbor_misconfig"] + counts["bgp_tcp_blocked"]
+    if bgp["r1"] != bgp["isp"]:
+        errors.append(f"{split}: unbalanced combined BGP endpoints {dict(bgp)}")
+    return errors
+
+
+def validate_catalog(
+    dev: list[ScenarioSpec], test: list[ScenarioSpec], *, report: bool = False
+) -> list[str]:
+    """Run before capture. No lab, archived incidents or model are needed."""
+    errors = []
+    if len({s.scenario_key for s in dev + test}) != len(dev) + len(test):
+        errors.append("Duplicate scenario keys across the catalog")
+    groups = []
+    for split, cases in (("dev", dev), ("test", test)):
+        if report:
+            print(f"{split} ({len(cases)}): majority-node accuracy given the fault type")
+        labels = {s.scenario_key: scenario_label(s) for s in cases}
+        groups.append(labels)
+        errors.extend(_check_balance(split, list(labels.values()), report=report))
+    errors.extend(_check_groups(*groups))
+    errors.extend(validate_design(dev, test, report=report))
+    if report:
+        unseen = unseen_location_cases(dev, test)
+        print(f"Test cases at unseen (fault, node) pairs: {len(unseen)}")
+        print(dict(Counter(s.fault_type for s in unseen)))
+    return errors
+
+
+def check_history_dev(root: Path, test: list[ScenarioSpec]) -> list[str]:
+    """Audit only published development labels, never historical test incidents."""
+    if root.name != "dev" or root.resolve().name != "dev":
+        return [f"Expected a dev directory: {root}"]
+    try:
+        index = json.loads((root / "index.json").read_text(encoding="utf-8"))
+        ids = index["incident_ids"]
+        if (
+            index["split"] != "dev"
+            or index["count"] != 36
+            or len(ids) != len(set(ids))
+            or len(ids) != 36
+        ):
+            raise ValueError("expected a complete v3/v4 dev index")
+        historical = set()
+        for case in ids:
+            if not re.fullmatch(r"inc_(?:[0-9]{4}|[0-9a-f]{32})", case):
+                raise ValueError("invalid dev ID")
+            label = json.loads((root / case / "label.json").read_text(encoding="utf-8"))
+            if label["split"] != "dev" or label["incident_id"] != case:
+                raise ValueError("dev label identity mismatch")
+            if label["fault_type"] != "no_fault":
+                historical.add(_config_signature(label))
+        return [
+            f"{root}: historical dev overlap at {s.scenario_key}"
+            for s in test
+            if s.fault_type != "no_fault" and _config_signature(scenario_label(s)) in historical
+        ]
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        return [f"{root}: cannot audit historical dev: {exc}"]
+
+
+def _check_saved_design(dev: dict, test: dict) -> list[str]:
+    """Compare private v5 labels with the complete planned split and injection values."""
+    errors = []
+    seeds = set()
+    dev_specs, test_specs = build_disjoint_dev_test_catalog()
+    for split, labels, specs in (("dev", dev, dev_specs), ("test", test, test_specs)):
+        remaining = {s.scenario_key: s for s in specs}
+        for case, label in labels.items():
+            spec = remaining.pop(label.get("scenario_key"), None)
+            if spec is None:
+                errors.append(f"{split}/{case}: unexpected or repeated scenario")
+                continue
+            metadata = label.get("metadata", {})
+            seed = metadata.get("noise_seed")
+            if type(seed) is not int or not 0 <= seed < 2**64 or seed in seeds:
+                errors.append(f"{split}/{case}: invalid or reused noise seed")
+            else:
+                seeds.add(seed)
+            if (
+                label.get("split") != split
+                or metadata.get("dataset_version") != VERSION
+                or metadata.get("scenario_sha256") != scenario_digest(spec)
+                or label.get("fault_type") != spec.fault_type
+                or label.get("root_cause_node") != spec.root_cause_node
+                or label.get("root_cause_interface") != spec.root_cause_interface
+            ):
+                errors.append(f"{split}/{case}: does not match v{VERSION} design")
+                continue
+            params = label.get("fault_params", {})
+            ft = spec.fault_type
+            if ft == "no_fault":
+                continue
+            expected = {"target_device": spec.root_cause_node}
+            if ft in BGP_TYPES:
+                try:
+                    if _config_signature(label) != _config_signature(scenario_label(spec)):
+                        errors.append(f"{split}/{case}: unexpected BGP configuration")
+                except (KeyError, ValueError, TypeError, AttributeError):
+                    continue  # Malformed BGP is reported by _check_groups.
+            elif ft == "acl_block_traffic":
+                expected.update({k: spec.params[k] for k in ("src_cidr", "dst_cidr", "proto")})
+            else:
+                expected["target_interface"] = spec.root_cause_interface
+                for k in OSPF_KEYS.get(ft, ()):
+                    expected[k.replace("bad_", "injected_")] = spec.params[k]
+            if any(params.get(k) != v for k, v in expected.items()):
+                errors.append(f"{split}/{case}: unexpected injection parameters")
+        if remaining:
+            errors.append(f"{split}: missing {len(remaining)} planned scenarios")
+    return errors
+
+
+def validate_split_disjointness(dev_dir: Path, test_dir: Path) -> list[str]:
+    """Verify saved configurations and incident IDs, including legacy node-disjoint BGP."""
+    if not dev_dir.is_dir() or not test_dir.is_dir():
+        return ["Missing dev or test directory"]
+
+    def read_labels(root: Path) -> dict[str, dict[str, Any]]:
+        return {
+            p.parent.name: json.loads(p.read_text(encoding="utf-8"))
+            for p in sorted(root.glob("*/label.json"))
+        }
+
+    dev, test = read_labels(dev_dir), read_labels(test_dir)
+    errors = []
+    for split, labels in (("dev", dev), ("test", test)):
+        if not labels:
+            errors.append(f"No labels found in {split}")
+        for key, label in labels.items():
+            if label.get("incident_id") != key:
+                errors.append(f"{split}/{key}: incident ID differs from directory")
+    for key in sorted(dev.keys() & test.keys()):
+        errors.append(f"Incident ID overlap between dev and test: {key}")
+
+    # Released v3/v4 used endpoint isolation and repeated the same ACLs.
+    # Only accept that policy for the complete historical BGP layout.
+    scoped = any("scope" in x.get("fault_params", {}) for x in [*dev.values(), *test.values()])
+    legacy = not scoped and all(
+        Counter(x["root_cause_node"] for x in labels.values() if x["fault_type"] == ft) == {node: n}
+        for labels, node, n in ((dev, "isp", 4), (test, "r1", 9))
+        for ft in BGP_TYPES
+    )
+    if scoped:
+        errors.extend(_check_balance("dev", list(dev.values())))
+        errors.extend(_check_balance("test", list(test.values())))
+    if any("dataset_version" in x.get("metadata", {}) for x in [*dev.values(), *test.values()]):
+        errors.extend(_check_saved_design(dev, test))
+    errors.extend(_check_groups(dev, test, legacy_bgp=legacy))
     return errors
 
 
@@ -341,6 +602,25 @@ def validate_directory(root: Path) -> bool:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--check-catalog"]:
+        import argparse
+
+        parser = argparse.ArgumentParser(description="Offline v5 catalog checks")
+        parser.add_argument("--check-catalog", action="store_true")
+        parser.add_argument("--history-dev", nargs="+", type=Path, default=[])
+        args = parser.parse_args()
+        dev, test = build_disjoint_dev_test_catalog()
+        errs = validate_catalog(dev, test, report=True)
+        for root in args.history_dev:
+            issues = check_history_dev(root, test)
+            errs.extend(issues)
+            print(f"History {root}: {len(issues)} problems")
+        for e in errs:
+            print(f"[FAIL] {e}")
+        if not errs:
+            print("[PASS] Catalog balance and configuration isolation verified.")
+        sys.exit(int(bool(errs)))
+
     if len(sys.argv) == 3 and sys.argv[1] == "--check-disjoint":
         data_root = Path(sys.argv[2])
         errs = validate_split_disjointness(data_root / "dev", data_root / "test")
@@ -353,6 +633,6 @@ if __name__ == "__main__":
         print("[PASS] No config overlap. Public indexes passed structural checks.")
         sys.exit(0)
 
-    target = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("data/tmp/smoke")
+    target = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(f"data/tmp/smoke-v{VERSION}")
     ok = validate_directory(target)
     sys.exit(0 if ok else 1)

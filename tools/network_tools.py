@@ -35,8 +35,11 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from tools.backend_base import ToolBackend, extract_evidence_ids
 from tools.env import load_env
 from tools.schemas import (
+    AclDeviceArgs,
+    BgpDeviceArgs,
     DeviceArgs,
     GetRoutesArgs,
+    OspfDeviceArgs,
     ProbeArgs,
     RuntimeMetrics,
     SearchLogsArgs,
@@ -86,28 +89,28 @@ TOOL_SPECS: dict[str, ToolSpec] = {
             "get_interface_status",
             DeviceArgs,
             "Interface state of one device (any router, sw1 or a host): operstate, flags "
-            "(UP / NO-CARRIER), MTU, master bridge, packet/error/drop counters. "
+            "(UP / NO-CARRIER), MTU, master bridge, error and drop counters. "
             "evidence_id iface:<device>:<ifname>." + _CITE,
         ),
         ToolSpec(
             "get_ospf_neighbors",
-            DeviceArgs,
+            OspfDeviceArgs,
             "OSPF neighbor table of an OSPF router (r1..r5): neighbor router-id, state "
             "(Full / ExStart / Init ...), interface, dead timer. evidence_id "
             "ospf_nbr:<device>:<neighbor_id> and ospf_nbr:<device>:summary." + _CITE,
         ),
         ToolSpec(
             "get_ospf_interface",
-            DeviceArgs,
+            OspfDeviceArgs,
             "OSPF interface parameters of an OSPF router (r1..r5): area, cost, MTU, hello/dead "
             "intervals (ms), network type, passive, neighbor counts. evidence_id "
             "ospf_if:<device>:<ifname>." + _CITE,
         ),
         ToolSpec(
             "get_bgp_summary",
-            DeviceArgs,
+            BgpDeviceArgs,
             "eBGP summary of a BGP router (r1 or isp): local AS, peers with remote AS, state, "
-            "prefixes received/sent, message counters, uptime. evidence_id bgp:<device>:<peer_ip> "
+            "prefixes received/sent. evidence_id bgp:<device>:<peer_ip> "
             "and bgp:<device>:summary." + _CITE,
         ),
         ToolSpec(
@@ -118,7 +121,7 @@ TOOL_SPECS: dict[str, ToolSpec] = {
         ),
         ToolSpec(
             "get_acl",
-            DeviceArgs,
+            AclDeviceArgs,
             "iptables filter rules of a router or sw1: chain policies and rules with packet/byte "
             "hit counters (a DROP rule with pkts > 0 is actively dropping traffic). evidence_id "
             "acl:<device>:<chain>:<rule_num|policy>." + _CITE,
@@ -191,10 +194,10 @@ class ToolSession:
 
     def call(self, tool: str, **kwargs: Any) -> dict[str, Any]:
         """Run one tool. Always returns a dict; failures come back as ``{"error": ...}``."""
-        return self._call(tool, kwargs)
+        return self.call_raw(tool, kwargs)
 
-    def _call(self, tool: str, arguments: Any) -> dict[str, Any]:
-        """Shared entry point for keyword calls and raw LangChain tool inputs."""
+    def call_raw(self, tool: str, arguments: Any) -> dict[str, Any]:
+        """Validate raw model arguments after reserving a slot, even for non-object input."""
         log_args = dict(arguments) if isinstance(arguments, dict) else {"input": arguments}
         # Reserve the slot before validation or backend work. Backend calls run outside
         # the lock; their records keep submission order even when results finish out of order.
@@ -283,6 +286,7 @@ class ToolSession:
         with self._lock:
             return RuntimeMetrics(
                 tool_calls=len(self.call_log),
+                refused_calls=self.refused_calls,
                 latency_sec=round(self.elapsed_sec() if latency_sec is None else latency_sec, 3),
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
@@ -335,7 +339,7 @@ def as_langchain_tools(session: ToolSession) -> list[StructuredTool]:
 
     def make(name: str):  # noqa: ANN202
         def run(tool_input: Any) -> str:
-            return json.dumps(session._call(name, tool_input), ensure_ascii=False)
+            return json.dumps(session.call_raw(name, tool_input), ensure_ascii=False)
 
         return run
 

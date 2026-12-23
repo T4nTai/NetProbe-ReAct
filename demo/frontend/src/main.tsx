@@ -21,6 +21,7 @@ import {
   ChevronRight,
   RefreshCw,
   Lock,
+  LogOut,
   ArrowLeft,
   LoaderCircle,
   Play,
@@ -29,7 +30,9 @@ import "@fontsource-variable/inter";
 import "@xyflow/react/dist/style.css";
 import "./style.css";
 import { Network } from "./Network";
-import { LogPanel, Inspect, Diagnosis } from "./Panels";
+import { LogPanel, Inspect } from "./Panels";
+import { Diagnosis, outcome } from "./Diagnosis";
+import { useInvestigation, devices, traceLinks } from "./useInvestigation";
 import {
   api,
   deviceState,
@@ -42,14 +45,13 @@ import {
   type Config,
   type Frame,
   type Mode,
-  type Result,
 } from "./model";
 
 const pages = ["Sơ đồ mạng", "Nhật ký", "Chẩn đoán"];
 const sources = { simulation: "Mô phỏng", replay: "Replay", live: "Live" };
 const phases: Record<string, string> = {
   checking: "Đang kiểm tra lab",
-  active: "Đang gieo lỗi",
+  active: "Đang giữ lỗi",
   restoring: "Đang khôi phục",
   done: "Đã khôi phục",
   rejected: "Không thể áp dụng kịch bản",
@@ -101,9 +103,16 @@ function Summary({ c, f }: { c: Config; f: Frame }) {
   );
 }
 
+const needsRecovery = (phase?: string) =>
+  ["checking", "active", "restoring", "failed"].includes(phase || "");
+
 function Dashboard({ c }: { c: Config }) {
-  const [mode, setMode] = useState<Mode>("simulation"),
+  const [control, setControl] = useState(c.controlState);
+  const [mode, setMode] = useState<Mode>(
+      c.viewerOnly || c.team || needsRecovery(control?.phase) ? "live" : "simulation",
+    ),
     [page, setPage] = useState(0);
+  const [version, setVersion] = useState(c.datasets.v4.length ? "v4" : "v3");
   const [incident, setIncident] = useState(c.incidents[0] || ""),
     [noise, setNoise] = useState("N1");
   const [frame, show] = useState<Frame>(),
@@ -114,13 +123,12 @@ function Dashboard({ c }: { c: Config }) {
     [tab, setTab] = useState("Tổng quan");
   const [choosing, open] = useState(false),
     [target, pick] = useState("link_down_remote");
-  const [device, filter] = useState(""),
-    [result, save] = useState<Result>(),
-    [busy, wait] = useState(false);
+  const [device, filter] = useState("");
+  const study = useInvestigation(incident, noise, mode + attempt);
+  const { result, visited } = study;
   const [dark, theme] = useState(localStorage.theme === "dark");
   const [message, report] = useState("");
-  const socket = useRef<WebSocket | null>(null),
-    pending = useRef(0);
+  const socket = useRef<WebSocket | null>(null);
   const scenario = c.faults.find((s) => s.id === target)!;
   const choose = useCallback(
     (n: string) => {
@@ -153,13 +161,12 @@ function Dashboard({ c }: { c: Config }) {
     show(undefined);
     warn("");
     report("");
-    save(undefined);
-    wait(false);
     open(false);
-    pending.current++;
     if (mode === "replay") {
       if (!incident)
-        fail("Chưa có dữ liệu dev. Hãy giải nén b2_dataset_v3.zip vào data/.");
+        fail(
+          "Chưa có dữ liệu dev. Hãy giải nén b2_dataset_v4.zip vào data/v4/.",
+        );
       else
         api<Frame>("replay/" + incident + "/" + noise)
           .then((v) => {
@@ -193,6 +200,7 @@ function Dashboard({ c }: { c: Config }) {
         if (ready) {
           watchdog();
           const v = JSON.parse(e.data);
+          if (mode === "live" && v.control) setControl(v.control);
           if (v.error) fail(v.error);
           else {
             show(v);
@@ -245,12 +253,12 @@ function Dashboard({ c }: { c: Config }) {
       if (
         s !== "restore" &&
         !confirm(
-          "Xác nhận thay đổi lab thật trong 60 giây? Chỉ dùng lab riêng khi không sinh dữ liệu.",
+          "Gieo lỗi trên lab thật? Lỗi sẽ được giữ đến khi bạn bấm Khôi phục. Đóng tab không khôi phục lab.",
         )
       )
         return;
       try {
-        await api("control/" + s, "POST");
+        setControl(await api<Frame["control"]>("control/" + s, "POST"));
       } catch (e) {
         report((e as Error).message);
         return;
@@ -258,28 +266,11 @@ function Dashboard({ c }: { c: Config }) {
     }
     open(false);
   }
-  async function run(system: string) {
-    const seq = ++pending.current;
-    wait(true);
-    report("");
-    save(undefined);
-    try {
-      const out = await api<Result>(
-        "diagnose/" + incident + "/" + noise + "/" + system,
-        "POST",
-      );
-      if (seq === pending.current) save(out);
-    } catch (e) {
-      if (seq === pending.current) report((e as Error).message);
-    } finally {
-      if (seq === pending.current) wait(false);
-    }
-  }
-  const phase = frame?.control?.phase || "idle";
+  const phase = mode === "live" ? control?.phase || "idle" : "idle";
   const fault =
-    frame?.fault || (phase === "active" ? frame?.control?.fault : undefined);
-  const active = fault || ["checking", "restoring", "failed"].includes(phase);
-  const visited = result?.calls.map((x) => x.args.device).filter(Boolean) || [];
+    frame?.fault || (phase === "active" ? control?.fault : undefined);
+  const inLiveDiagnosis = mode === "live" && page === 2;
+  const active = fault || needsRecovery(phase);
   const Icon =
     mode === "simulation" ? FlaskConical : mode === "live" ? Radio : Database;
   const degraded =
@@ -307,7 +298,10 @@ function Dashboard({ c }: { c: Config }) {
             NetProbe
           </button>
           <nav>
-            {[MapIcon, ScrollText, ScanLine].map((I, i) => (
+            {(c.viewerOnly
+              ? [MapIcon, ScrollText]
+              : [MapIcon, ScrollText, ScanLine]
+            ).map((I, i) => (
               <button
                 key={i}
                 aria-current={page === i ? "page" : undefined}
@@ -325,6 +319,13 @@ function Dashboard({ c }: { c: Config }) {
             <button title="Đổi giao diện sáng tối" onClick={() => theme(!dark)}>
               {dark ? <Sun /> : <Moon />}
             </button>
+            {c.team && (
+              <form method="post" action="/team/logout">
+                <button title="Đăng xuất" aria-label="Đăng xuất">
+                  <LogOut />
+                </button>
+              </form>
+            )}
           </div>
         </div>
       </header>
@@ -341,7 +342,7 @@ function Dashboard({ c }: { c: Config }) {
                 : !frame
                   ? "Đang tải…"
                   : mode === "replay"
-                    ? "Dataset v3 · dev"
+                    ? "Dataset " + version + " · dev"
                     : mode === "simulation"
                       ? "Môi trường mô phỏng"
                       : "Containerlab · Ubuntu"}
@@ -355,70 +356,116 @@ function Dashboard({ c }: { c: Config }) {
             </div>
           </div>
           <div className="actions">
-            <label className="mode-select">
-              <Icon />
-              <select
-                value={mode}
-                aria-label="Nguồn dữ liệu"
-                onChange={(e) => source(e.target.value as Mode)}
-              >
-                {Object.entries(sources).map(([key, s]) => (
-                  <option key={key} value={key}>
-                    {s}
-                  </option>
-                ))}
-              </select>
-              <ChevronsUpDown />
-            </label>
-            {mode === "replay" ? (
+            {c.viewerOnly ? (
+              <span className="boxbtn">
+                <Radio /> Live · Chỉ xem
+              </span>
+            ) : (
               <>
-                <select
-                  value={incident}
-                  aria-label="Incident"
-                  onChange={(e) => setIncident(e.target.value)}
-                >
-                  {c.incidents.map((n) => (
-                    <option key={n}>{n}</option>
-                  ))}
-                </select>
-                <select
-                  value={noise}
-                  aria-label="Mức nhiễu"
-                  onChange={(e) => setNoise(e.target.value)}
-                >
-                  {["N0", "N1", "N2"].map((n) => (
-                    <option key={n}>{n}</option>
-                  ))}
-                </select>
-                {page !== 2 && (
-                  <button className="primary" onClick={() => changePage(2)}>
-                    <ScanLine /> Chẩn đoán
+                <label className="mode-select">
+                  <Icon />
+                  <select
+                    value={mode}
+                    aria-label="Nguồn dữ liệu"
+                    onChange={(e) => source(e.target.value as Mode)}
+                  >
+                    {Object.entries(sources).map(([key, s]) => (
+                      <option key={key} value={key}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronsUpDown />
+                </label>
+                {mode === "replay" ? (
+                  <>
+                    <select
+                      aria-label="Dataset"
+                      value={version}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setVersion(v);
+                        setIncident(c.datasets[v][0] || "");
+                      }}
+                    >
+                      {Object.keys(c.datasets).map((v) => (
+                        <option
+                          value={v}
+                          key={v}
+                          disabled={!c.datasets[v].length}
+                        >
+                          {v} · dev
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      title={incident}
+                      value={incident}
+                      aria-label="Incident"
+                      onChange={(e) => setIncident(e.target.value)}
+                    >
+                      {c.datasets[version].map((n, i) => (
+                        <option key={n} value={n}>
+                          {version === "v4"
+                            ? String(i + 1).padStart(2, "0") +
+                              " · " +
+                              n.slice(0, 12)
+                            : n}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={noise}
+                      aria-label="Mức nhiễu"
+                      onChange={(e) => setNoise(e.target.value)}
+                    >
+                      {["N0", "N1", "N2"].map((n) => (
+                        <option key={n}>{n}</option>
+                      ))}
+                    </select>
+                    {page !== 2 && (
+                      <button className="primary" onClick={() => changePage(2)}>
+                        <ScanLine /> Chẩn đoán
+                      </button>
+                    )}
+                  </>
+                ) : active ? (
+                  <button
+                    className="primary danger"
+                    disabled={phase === "failed" || phase === "restoring"}
+                    onClick={() => action("restore")}
+                  >
+                    <RotateCcw />{" "}
+                    {phase === "restoring" ? "Đang khôi phục…" : "Khôi phục"}
+                    {mode === "simulation" && frame?.remaining
+                      ? " " + frame.remaining + "s"
+                      : ""}
+                  </button>
+                ) : (
+                  <button
+                    className="primary"
+                    disabled={!frame || (mode === "live" && !c.control)}
+                    onClick={() => {
+                      setPage(0);
+                      preview(target);
+                    }}
+                  >
+                    <Zap />{" "}
+                    {mode === "simulation" ? "Mô phỏng lỗi" : "Gieo lỗi"}
                   </button>
                 )}
               </>
-            ) : active ? (
-              <button
-                className="primary danger"
-                disabled={phase === "failed" || phase === "restoring"}
-                onClick={() => action("restore")}
-              >
-                <RotateCcw /> Khôi phục{" "}
-                {frame?.remaining ? frame.remaining + "s" : ""}
-              </button>
-            ) : (
-              <button
-                className="primary"
-                disabled={!frame || (mode === "live" && !c.control)}
-                onClick={() => {
-                  setPage(0);
-                  preview(target);
-                }}
-              >
-                <Zap /> {mode === "simulation" ? "Mô phỏng lỗi" : "Gieo lỗi"}
-              </button>
             )}
           </div>
         </div>
+        {mode !== "live" && needsRecovery(control?.phase) && (
+          <div className="notice">
+            <AlertTriangle /> Lab Ubuntu · {phases[control!.phase]}
+            <button onClick={() => source("live")}>
+              Về Live <ChevronRight />
+            </button>
+          </div>
+        )}
         {message && (
           <div className="notice">
             <AlertTriangle />
@@ -435,8 +482,7 @@ function Dashboard({ c }: { c: Config }) {
           <div className="alertbox">
             <ScanLine />
             <strong>
-              {result.record.system} ·{" "}
-              {scenarios[result.record.prediction.fault_type]?.[0]}
+              {result.record.system} · {outcome(result)}
             </strong>
             <span>Đã kiểm tra</span>
             {[...new Set(visited)].map((n) => (
@@ -456,11 +502,13 @@ function Dashboard({ c }: { c: Config }) {
             }
           >
             <ActivityIcon />
-            {fault
+            {inLiveDiagnosis && "Lab hiện tại · "}
+            {fault && !inLiveDiagnosis
               ? scenarios[fault]?.[0]
               : phases[phase] || "Phát hiện bất thường"}
+            {phase === "active" && " · Bấm Khôi phục để kết thúc"}
             {degraded ? " · " + degraded + " thiết bị cần kiểm tra" : ""}
-            {fault && (
+            {fault && !inLiveDiagnosis && (
               <button
                 onClick={() =>
                   choose(c.faults.find((s) => s.id === fault)!.device)
@@ -484,9 +532,14 @@ function Dashboard({ c }: { c: Config }) {
               <button className="boxbtn" onClick={() => retry((v) => v + 1)}>
                 <RefreshCw /> Thử lại
               </button>
-              <button className="primary" onClick={() => source("simulation")}>
-                Mở mô phỏng
-              </button>
+              {!c.viewerOnly && (
+                <button
+                  className="primary"
+                  onClick={() => source("simulation")}
+                >
+                  Mở mô phỏng
+                </button>
+              )}
             </div>
           </section>
         ) : !frame ? (
@@ -510,7 +563,12 @@ function Dashboard({ c }: { c: Config }) {
                       open(false);
                     }}
                     target={choosing ? scenario.device : undefined}
-                    visited={visited}
+                    visited={mode === "live" ? [] : visited}
+                    checking={mode === "live" ? [] : devices(study.focus)}
+                    cause={mode === "live" ? undefined : study.cause}
+                    traced={
+                      mode === "live" ? [] : traceLinks(c, frame, study.focus)
+                    }
                   />
                 </section>
                 {choosing ? (
@@ -543,9 +601,8 @@ function Dashboard({ c }: { c: Config }) {
                       <p>{scenarios[target][1]}</p>
                       <small>
                         {mode === "simulation"
-                          ? "Chỉ mô phỏng trong tab này."
-                          : "Tác động trực tiếp lên Ubuntu."}{" "}
-                        Tự khôi phục sau 60 giây.
+                          ? "Chỉ mô phỏng trong tab này. Tự khôi phục sau 60 giây."
+                          : "Lỗi trên Ubuntu được giữ đến khi bạn bấm Khôi phục."}
                       </small>
                       <button
                         className="primary"
@@ -585,20 +642,41 @@ function Dashboard({ c }: { c: Config }) {
                 select={choose}
                 mode={mode}
               />
-            ) : mode === "replay" ? (
+            ) : mode === "replay" || mode === "live" ? (
               <>
                 <div className="alertbox">
                   <Radio />
-                  <span>{frame.alert?.summary}</span>
+                  <span>
+                    {mode === "live"
+                      ? study.capture
+                        ? (study.capture.mode === "snapshot"
+                            ? "Ảnh chụp"
+                            : "Sơ đồ lúc bắt đầu") +
+                          " · " +
+                          clock(study.capture.timestamp) +
+                          " · " +
+                          (study.capture.frame.alert?.summary ||
+                            "Bằng chứng lấy tại từng bước đo")
+                        : "A2 · Chẩn đoán mạng Containerlab"
+                      : frame.alert?.summary}
+                  </span>
                   <button className="textbtn" onClick={() => changePage(0)}>
                     <ArrowLeft /> Sơ đồ
                   </button>
                 </div>
                 <Diagnosis
-                  result={result}
-                  busy={busy}
-                  run={run}
+                  key={incident + noise}
+                  study={study}
+                  c={c}
+                  f={study.capture?.frame || frame}
+                  live={mode === "live"}
+                  unstable={["checking", "restoring", "failed"].includes(phase)}
+                  version={version}
                   inspect={choose}
+                  wire={(n) => {
+                    setEdge(n);
+                    setPage(0);
+                  }}
                 />
               </>
             ) : (
@@ -606,8 +684,9 @@ function Dashboard({ c }: { c: Config }) {
                 <Database />
                 <h2>Chẩn đoán trên tập dev</h2>
                 <p>
-                  H0 và E2 dùng các phép đo đã lưu trong dataset v3. Chuyển sang
-                  Replay để chọn một trong {c.incidents.length} incident.
+                  H0, E2 và A2 dùng các phép đo đã lưu trong tập dev. Chuyển
+                  sang Replay để chọn một trong {c.datasets[version].length}{" "}
+                  incident.
                 </p>
                 <button
                   className="primary"

@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
+import os
 import sys
+import threading
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -18,7 +22,9 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from baselines.base import get_system
+from demo.investigation import Settings, available, playback, stream_diagnosis
 from demo.lab_snapshot import SCENARIOS, TOPOLOGY, incidents, live, replay, simulation
+from demo.team import Team
 from eval.run_benchmark import run_incident
 from lab.ui_control import Control
 
@@ -54,7 +60,7 @@ def same_origin(origin):
 
 
 def dev_path(incident):
-    path = incidents().get(incident)
+    path = incidents("v4" if len(incident) == 36 else "v3").get(incident)
     if path is None:
         raise HTTPException(404, "Không tìm thấy incident trong tập dev.")
     return path
@@ -74,10 +80,12 @@ def generating():
     return False
 
 
-def create_app(enable_live=False, enable_faults=False):
+def create_app(enable_live=False, enable_faults=False, *, vietapi_key=None, team_hash=None):
     if enable_faults and (not enable_live or sys.platform != "linux"):
         raise ValueError("Live fault control requires --live on a dedicated Linux lab")
     control = Control() if enable_faults else None
+    settings = Settings.load(vietapi_key)
+    a2_lock = threading.Lock()
 
     @asynccontextmanager
     async def lifespan(app):
@@ -93,20 +101,35 @@ def create_app(enable_live=False, enable_faults=False):
         TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"]
     )
 
+    team = Team(app, team_hash)
+
+    def session_settings(connection):
+        if connection.headers.get("x-netprobe-team") == "1" and not team.valid(connection):
+            return replace(settings, key="")
+        return settings
+
     @app.get("/api/config")
-    def config():
+    def config(request: Request):
+        datasets = {v: list(incidents(v)) for v in ("v4", "v3")}
         return {
             **TOPOLOGY,
-            "incidents": list(incidents()),
+            "incidents": datasets["v4"] or datasets["v3"],
+            "datasets": datasets,
+            "a2": session_settings(request).public(),
+            "team": request.headers.get("x-netprobe-team") == "1",
             "live": enable_live,
             "control": bool(control),
+            "controlState": control.status() if control else None,
         }
 
     @app.get("/api/replay/{incident}/{noise}")
     def replay_view(incident: str, noise: Noise):
         path = dev_path(incident)
         try:
-            return replay(path, noise)
+            return {
+                **replay(path, noise),
+                "runs": available(path, noise) if len(incident) == 36 else [],
+            }
         except (OSError, ValueError, KeyError):
             raise HTTPException(422, "Telemetry thiếu hoặc không hợp lệ.") from None
 
@@ -118,6 +141,66 @@ def create_app(enable_live=False, enable_faults=False):
         except (ValueError, RuntimeError, OSError, KeyError):
             raise HTTPException(422, "Không thể chẩn đoán incident này.") from None
         return {"record": record.model_dump(mode="json"), "calls": calls}
+
+    @app.get("/api/playback/{incident}/{noise}/{run}")
+    def play(incident: str, noise: Noise, run: int):
+        case = dev_path(incident)
+        if len(incident) != 36 or run not in (1, 2, 3):
+            raise HTTPException(404, "Không có bản phát lại này.")
+        try:
+            return playback(case, noise, run)
+        except FileNotFoundError:
+            raise HTTPException(404, "Không tìm thấy bản phát lại.") from None
+        except (KeyError, TypeError, ValueError, OSError):
+            raise HTTPException(422, "Bản phát lại không khớp dữ liệu dev v4.") from None
+
+    @app.websocket("/api/investigate/{incident}/{noise}")
+    async def investigate(ws: WebSocket, incident: str, noise: Noise):
+        origin = ws.headers.get("origin")
+        if (
+            not same_origin(origin)
+            or urlsplit(origin).netloc != ws.headers.get("host")
+            or incident not in (catalog := incidents("v4"))
+        ):
+            await ws.close(code=1008)
+            return
+        await ws.accept()
+        try:
+            if await asyncio.wait_for(ws.receive_text(), timeout=10) != "start":
+                await ws.close(code=1008)
+                return
+            await stream_diagnosis(ws, catalog[incident], noise, session_settings(ws), a2_lock)
+        except (asyncio.TimeoutError, WebSocketDisconnect):
+            return
+
+    @app.websocket("/api/live-a2/{mode}")
+    async def live_investigate(ws: WebSocket, mode: str):
+        from demo.live_diagnosis import LiveRun
+
+        origin = ws.headers.get("origin")
+        if (
+            not enable_live
+            or mode not in ("snapshot", "direct")
+            or not same_origin(origin)
+            or urlsplit(origin).netloc != ws.headers.get("host")
+        ):
+            await ws.close(code=1008)
+            return
+        await ws.accept()
+        try:
+            if await asyncio.wait_for(ws.receive_text(), timeout=10) != "start":
+                await ws.close(code=1008)
+                return
+            await stream_diagnosis(
+                ws,
+                None,
+                "N0",
+                session_settings(ws),
+                a2_lock,
+                live_run=LiveRun(mode, control, generating),
+            )
+        except (asyncio.TimeoutError, WebSocketDisconnect):
+            return
 
     @app.post("/api/control/{action}")
     def change(action: str, request: Request):
@@ -150,6 +233,9 @@ def create_app(enable_live=False, enable_faults=False):
         loop = asyncio.get_running_loop()
         try:
             while True:
+                if ws.headers.get("x-netprobe-team") == "1" and not team.valid(ws):
+                    await ws.close(code=1008)
+                    return
                 if mode == "live":
                     try:
                         snapshot = await asyncio.to_thread(live)
@@ -160,11 +246,12 @@ def create_app(enable_live=False, enable_faults=False):
                 elif deadline and deadline <= loop.time():
                     snapshot = transition(snapshot, None)
                     deadline = None
+                remaining = round(deadline - loop.time()) if deadline else 0
                 await ws.send_json(
                     {
                         **snapshot,
                         "tick": datetime.now(timezone.utc).isoformat(),
-                        "remaining": round(deadline - loop.time()) if deadline else 0,
+                        "remaining": remaining,
                     }
                 )
                 try:
@@ -188,6 +275,7 @@ def create_app(enable_live=False, enable_faults=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="NetProbe dashboard")
     parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--ask-vietapi-key", action="store_true", help="Read key without echo")
     parser.add_argument("--live", action="store_true", help="Read a local Ubuntu Containerlab lab")
     parser.add_argument(
         "--enable-faults", action="store_true", help="Opt into dedicated lab control"
@@ -195,4 +283,16 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not (DIST / "index.html").is_file():
         parser.error("Build the frontend first: npm --prefix demo/frontend run build")
-    uvicorn.run(create_app(args.live, args.enable_faults), host="127.0.0.1", port=args.port)
+    key = getpass.getpass("VietAPI key (hidden): ") if args.ask_vietapi_key else None
+    for var in ("LANGCHAIN_TRACING", "LANGCHAIN_TRACING_V2", "LANGSMITH_TRACING"):
+        os.environ[var] = "false"
+    uvicorn.run(
+        create_app(
+            args.live,
+            args.enable_faults,
+            vietapi_key=key,
+            team_hash=os.getenv("NETPROBE_TEAM_HASH"),
+        ),
+        host="127.0.0.1",
+        port=args.port,
+    )

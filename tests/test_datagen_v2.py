@@ -48,6 +48,7 @@ def test_fix4_dev_test_zero_overlap() -> None:
             "root_cause_node": s.root_cause_node,
             "root_cause_interface": s.root_cause_interface,
             "scenario_key": s.scenario_key,
+            "fault_params": s.params,
         }
         dev_sigs.add(_config_signature(lbl))
 
@@ -58,6 +59,7 @@ def test_fix4_dev_test_zero_overlap() -> None:
             "root_cause_node": s.root_cause_node,
             "root_cause_interface": s.root_cause_interface,
             "scenario_key": s.scenario_key,
+            "fault_params": s.params,
         }
         sig = _config_signature(lbl)
         if sig in dev_sigs:
@@ -161,6 +163,8 @@ def test_resume_regenerates_incidents_with_older_noise(
     metadata = {} if version is None else {"noise_generator_version": version}
     spec = get_smoke_scenarios()[0]
     metadata["alert_generator_version"] = generation.ALERT_GENERATOR_VERSION
+    metadata["dataset_version"] = generation.VERSION
+    metadata["scenario_sha256"] = generation.scenario_digest(spec)
     label = {
         "incident_id": tmp_path.name,
         "split": "dev",
@@ -225,6 +229,8 @@ def test_full_generation_excludes_failed_incidents_from_indexes(
         generation, "build_disjoint_dev_test_catalog", lambda: ([first, second], [])
     )
     capture = Mock(side_effect=[["unconfirmed effect"], []])
+    # This index-publication test intentionally supplies a two-case catalog.
+    monkeypatch.setattr(generation, "validate_catalog", lambda *_: [])
     monkeypatch.setattr(generation, "generate_one_incident", capture)
     assert generation.main() == 1
     index = json.loads((tmp_path / "dev/index.json").read_bytes())

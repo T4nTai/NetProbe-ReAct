@@ -8,7 +8,15 @@ from typing import Any
 from pydantic import BaseModel, ValidationError
 
 from tools.backend_base import HOST_IP_MAP
-from tools.schemas import FAULT_TYPES, SNAPSHOT_MODELS, Alert, LogRecord, Probes
+from tools.schemas import (
+    FAULT_TYPES,
+    SNAPSHOT_MODELS,
+    Alert,
+    BgpSummarySnapshot,
+    InterfaceSnapshot,
+    LogRecord,
+    Probes,
+)
 
 _PRIVATE = re.compile(
     r"scenario_key|root_cause|fault_type|fault_params|ground_truth|remediation_rubric|"
@@ -37,8 +45,8 @@ def _check_fields(value: Any) -> None:
         raise ValueError("Private marker in telemetry")
 
 
-def validate_public(relative: str, data: dict[str, Any]) -> None:
-    """Do not echo rejected fields or values in errors returned to a tool caller."""
+def validate_public(relative: str, data: dict[str, Any]) -> dict[str, Any]:
+    """Validate the full input before projecting legacy snapshots for diagnostic use."""
     if relative == "alert.json":
         model = Alert
     elif relative == "probes.json":
@@ -46,7 +54,8 @@ def validate_public(relative: str, data: dict[str, Any]) -> None:
     else:
         model = SNAPSHOT_MODELS[relative.split("/")[1]]
     try:
-        _check_fields(model.model_validate(data, strict=True))
+        parsed = model.model_validate(data, strict=True)
+        _check_fields(parsed)
     except ValidationError:
         raise ValueError("Invalid telemetry schema") from None
     if relative == "probes.json":
@@ -64,6 +73,10 @@ def validate_public(relative: str, data: dict[str, Any]) -> None:
     elif relative.startswith("snapshots/acl/"):
         if set(data["chains"]) != {"INPUT", "FORWARD", "OUTPUT"}:
             raise ValueError("Unexpected ACL chains")
+    if isinstance(parsed, (InterfaceSnapshot, BgpSummarySnapshot)):
+        # Honor Field(exclude=True) without inventing missing measurements.
+        return parsed.model_dump(exclude_unset=True)
+    return data
 
 
 def validate_log(record: dict[str, Any]) -> None:

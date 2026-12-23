@@ -176,8 +176,7 @@ def _collect_interfaces(lab: LabExecutor, device: str, ts: str) -> dict[str, Any
                 "flags": item.get("flags", []),
                 "mtu": item.get("mtu", 1500),
                 "master": item.get("master"),
-                "rx_packets": rx.get("packets", 0),
-                "tx_packets": tx.get("packets", 0),
+                # Lifetime packet totals identify capture order across incidents.
                 "rx_errors": rx.get("errors", 0),
                 "tx_errors": tx.get("errors", 0),
                 "rx_dropped": rx.get("dropped", 0),
@@ -288,9 +287,6 @@ def _collect_bgp_summary(lab: LabExecutor, device: str, ts: str) -> dict[str, An
                 "state": pinfo.get("state"),
                 "pfx_rcd": pinfo.get("pfxRcd"),
                 "pfx_snt": pinfo.get("pfxSnt"),
-                "msg_rcvd": pinfo.get("msgRcvd"),
-                "msg_sent": pinfo.get("msgSent"),
-                "peer_uptime": pinfo.get("peerUptime"),
             }
         )
     return {

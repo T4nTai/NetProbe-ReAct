@@ -12,6 +12,8 @@ export type Link = {
 export type Fault = { id: string; device: string; port?: string };
 export type Config = {
   name: string;
+  viewerOnly?: boolean;
+  team?: boolean;
   nodes: Record<
     string,
     {
@@ -26,19 +28,25 @@ export type Config = {
   pairs: string[][];
   links: Link[];
   incidents: string[];
+  datasets: Record<string, string[]>;
+  a2: {
+    configured: boolean;
+    model: string;
+  };
   faults: Fault[];
   live: boolean;
   control: boolean;
+  controlState?: Frame["control"] | null;
 };
 export type Port = {
   ifname: string;
   operstate: string;
   mtu: number;
   flags: string[];
-  rx_packets?: number;
-  tx_packets?: number;
   rx_errors?: number;
   tx_errors?: number;
+  rx_dropped?: number;
+  tx_dropped?: number;
   ospf?: {
     cost?: number;
     hello_interval_ms?: number;
@@ -55,7 +63,11 @@ export type Device = {
     string,
     {
       ping: { loss_pct: number; avg_rtt_ms?: number; raw: string };
-      trace: { reached: boolean; raw: string };
+      trace: {
+        reached: boolean;
+        raw: string;
+        hops: { ip?: string; hop: number }[];
+      };
     }
   >;
   bgp?: {
@@ -96,6 +108,8 @@ export type Row = {
   evidence_id: string;
 };
 export type Frame = {
+  observations?: Record<string, unknown>;
+  runs?: number[];
   devices: Record<string, Device>;
   logs: Row[];
   alert?: { summary: string; timestamp: string };
@@ -103,13 +117,21 @@ export type Frame = {
   remaining?: number;
   tick?: string;
   logError?: boolean;
-  control?: { phase: string; fault: string; until?: number };
+  control?: { phase: string; fault?: string };
 };
 export type Result = {
+  source?: "playback" | "api" | "snapshot" | "direct";
+  model?: string;
+  llmCalls?: number;
+  stop?: string;
   record: {
     system: string;
+    run_id: number;
     runtime_metrics: {
       tool_calls: number;
+      prompt_tokens: number;
+      completion_tokens: number;
+      total_tokens: number;
       latency_sec: number;
       observed_evidence_ids: string[];
     };
@@ -118,7 +140,17 @@ export type Result = {
       status: string;
       candidates: { node: string; reason: string; confidence: number }[];
       evidence: { summary: string; evidence_id: string }[];
-      recommended_actions: { action: string }[];
+      ruled_out: {
+        hypothesis: string;
+        reason: string;
+        evidence_ids: string[];
+      }[];
+      recommended_actions: {
+        action: string;
+        risk_level: string;
+        target_node: string;
+        requires_approval: boolean;
+      }[];
     };
   };
   calls: {
