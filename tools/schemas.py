@@ -65,7 +65,9 @@ Split: TypeAlias = Literal["dev", "test", "smoke"]
 
 PredictionStatus: TypeAlias = Literal["diagnosed", "no_fault", "escalate"]
 RiskLevel: TypeAlias = Literal["low", "medium", "high"]
-SystemName: TypeAlias = Literal["H0", "B0", "B1", "B1-log", "A2", "E1", "E2"]
+SystemName: TypeAlias = Literal[
+    "H0", "B0", "B1", "B1-log", "A2", "A2-Hybrid", "A2-Native", "A2-Native-Nudge", "E1", "E2"
+]
 
 # ---------------------------------------------------------------------------
 # Evidence ID (Data Contract §3)

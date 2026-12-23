@@ -38,7 +38,7 @@ data/
 ```
 
 > **Nguyên tắc chống rò rỉ dữ liệu (Anti-Leakage)**:
-> 1. `ReplayBackend` và mọi baseline (`H0, B0, B1, B1-log, A2, E1, E2`) **tuyệt đối không được phép truy cập `label.json`**.
+> 1. `ReplayBackend` và mọi baseline (`H0, B0, B1, B1-log, A2, E1, E2 và các biến thể A2`) **tuyệt đối không được phép truy cập `label.json`**.
 > 2. Cùng một incident dùng chung `alert.json`, `probes.json`, `snapshots/` cho cả 3 mức nhiễu `N0`, `N1`, `N2` (chỉ đổi file `logs/{noise_level}.jsonl`).
 > 3. Dòng log nhiễu phải có định dạng `evidence_id`, timestamp, device và daemon **không thể phân biệt** với log thật (không gắn nhãn `"noise"` trong `logs/N*.jsonl`).
 > 4. ID bốn chữ số trong các ví dụ thuộc archive v3. Pipeline mới dùng `inc_` hoặc
@@ -363,7 +363,11 @@ probe mở rộng của Live theo hợp đồng backend.
 
 ## 6. Schema Đầu ra Thống nhất (`prediction.json`)
 
-Mọi hệ thống (`H0, B0, B1, B1-log, A2, E1, E2`) phải xuất cùng một cấu trúc JSON để `evaluator.py` chấm trên cùng một đường ống:
+Các tên thử nghiệm `A2-Hybrid`, `A2-Native` và `A2-Native-Nudge` dùng chung `PredictionRecord`.
+Xem [giao thức so sánh trên dev v5](a2_hybrid.md). Mỗi biến thể ghi vào thư mục riêng.
+
+
+Mọi hệ thống (`H0, B0, B1, B1-log, A2, E1, E2 và các biến thể A2`) phải xuất cùng một cấu trúc JSON để `evaluator.py` chấm trên cùng một đường ống:
 
 ```json
 {

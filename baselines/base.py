@@ -91,6 +91,12 @@ def _a2() -> DiagnosisSystem:
     return A2()
 
 
+def _hybrid() -> DiagnosisSystem:
+    from agent.a2_hybrid import A2Hybrid
+
+    return A2Hybrid()
+
+
 def _e2() -> DiagnosisSystem:
     from baselines.e2_static_analyzer import StaticAnalyzer
 
@@ -103,6 +109,7 @@ SYSTEM_FACTORIES: dict[str, Callable[[], DiagnosisSystem]] = {
     "B1": _b1(logs_only=False),
     "B1-log": _b1(logs_only=True),
     "A2": _a2,
+    "A2-Hybrid": _hybrid,
     "E2": _e2,
 }
 
