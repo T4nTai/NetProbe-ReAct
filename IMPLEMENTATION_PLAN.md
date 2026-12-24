@@ -184,7 +184,7 @@ flowchart LR
 
 | Hệ thống | N0 | N1 (TB ± SD, 3 runs) | N2 | Trạng thái |
 | :--- | ---: | ---: | ---: | :--- |
-| `A2` | 100 | 99,07 ± 1,60 | 94,44 | ✅ 177/180, 0 hành động nguy hiểm, 0 vượt 15 calls |
+| `A2` | 100 | 100 ± 0 | 100 | ✅ 180/180 sau tinh chỉnh (bản trước 177/180), 0 bằng chứng bịa, 0 hành động nguy hiểm |
 | `B0` | 100 | 100 | 100 | ✅ |
 | `E2` | 100 | 100 | 100 | ✅ |
 | `H0` | 38,9 | 33,3 | 27,8 | ✅ |
@@ -192,11 +192,10 @@ flowchart LR
 | `B1` | 88,89 | 92,59 ± 1,60 | 63,89 | ✅ 155/180, đầu vào giới hạn (15 lượt đọc) |
 | `B1-log` | 69,44 | 65,74 ± 1,60 | 13,89 | ✅ 101/180, chỉ 300 dòng log (6 lượt đọc) |
 
-Ba ca A2 sai đều đúng thiết bị nhưng nhầm loại lỗi: 2 ca nhầm `link_down_local` ↔ `link_down_remote`, 1 ca nhầm `bgp_tcp_blocked` → `acl_block_traffic`. Có 16 lượt trích dẫn evidence ID không hợp lệ (11 ID không tồn tại, 5 ID chưa quan sát qua tool), cần xử lý khi tinh chỉnh.
+Tinh chỉnh A2 (25/12/2026): bản trước sai 3 ca (đúng thiết bị nhưng nhầm loại lỗi) và có 16 lượt trích dẫn evidence ID không hợp lệ. Đã thêm hướng dẫn chọn loại lỗi theo cơ chế và bộ kiểm tra câu trả lời trong `agent/graph.py` (evidence ID phải đã xuất hiện trong kết quả tool; `link_down_remote` chỉ ở sw1, `link_down_local` chỉ ở router). Bộ kiểm tra trả lại 14 lần trong 180 lượt và A2 đều tự sửa được. Prompt của E1 không đổi.
 
 ### 4.3 Việc còn lại
 
-1. Tinh chỉnh `A2` trên dev: chặn evidence ID không hợp lệ, phân biệt lỗi phía gần/phía xa trên cùng liên kết.
-2. Chốt cấu hình, chạy benchmark chính thức trên `test` **một lần** cho cả 7 cấu hình.
-3. Phân tích lỗi theo các lát cắt ở Giai đoạn 6, kèm độ chính xác đến cổng.
-4. Demo Live trên lab với `A2` và hoàn thiện báo cáo cuối kỳ.
+1. Chốt cấu hình, chạy benchmark chính thức trên `test` **một lần** cho cả 7 cấu hình.
+2. Phân tích lỗi theo các lát cắt ở Giai đoạn 6, kèm độ chính xác đến cổng.
+3. Demo Live trên lab với `A2` và hoàn thiện báo cáo cuối kỳ.

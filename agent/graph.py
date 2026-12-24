@@ -15,7 +15,12 @@ Guards (all counted in the run metadata):
 * the shared ``ToolSession`` caps network tool calls at ``MAX_TOOL_CALLS`` (15);
 * at most ``max_llm_turns`` LLM calls, ``max_nudges`` reminders to use a tool, and
   ``max_submit_attempts`` invalid final answers (each one is returned to the model with the
-  validation error so it can fix it).
+  validation error so it can fix it);
+* a verifier checks every valid answer before accepting it: each cited evidence ID must have
+  appeared in this session's tool results, and the fault type must fit the root-cause node
+  (``link_down_remote`` only on sw1, ``link_down_local`` only on a router). Failures go back to
+  the model like schema errors. On the last allowed attempt the answer is accepted with the
+  unseen IDs removed (recorded in ``dropped_evidence_ids``) instead of being lost.
 
 If the agent never produces a valid diagnosis it raises, so the runner records the incident as
 missing and the evaluator scores it as wrong (never as a free "no_fault").
@@ -51,6 +56,33 @@ from tools.network_tools import as_langchain_tools
 from tools.schemas import Diagnosis
 
 TRANSCRIPT_TEXT_LIMIT = 800
+ROUTERS = frozenset({"r1", "r2", "r3", "r4", "r5", "isp"})
+
+
+def unseen_evidence_ids(diagnosis: Diagnosis, observed: set[str]) -> list[str]:
+    """Cited IDs (evidence and ruled_out) that never appeared in a tool result."""
+    cited = list(diagnosis.cited_evidence_ids)
+    cited += [i for r in diagnosis.ruled_out for i in r.evidence_ids]
+    return sorted({i for i in cited if i not in observed})
+
+
+def fault_node_problems(diagnosis: Diagnosis) -> list[str]:
+    """Fault types whose definition fixes the kind of root-cause node."""
+    if diagnosis.status != "diagnosed":
+        return []
+    top1 = diagnosis.top1_node
+    if diagnosis.fault_type == "link_down_remote" and top1 != "sw1":
+        return [
+            f"link_down_remote means a port of sw1 is down (root-cause node sw1), but your top "
+            f"candidate is {top1}. A router interface that is administratively down is "
+            "link_down_local on that router."
+        ]
+    if diagnosis.fault_type == "link_down_local" and top1 not in ROUTERS:
+        return [
+            f"link_down_local is an interface of a router that is administratively down, but "
+            f"your top candidate is {top1}. A down port of sw1 is link_down_remote."
+        ]
+    return []
 
 
 class AgentState(TypedDict):
@@ -65,6 +97,8 @@ class _Run:
     llm_turns: int = 0
     nudges: int = 0
     invalid_submits: int = 0
+    verifier_rejections: int = 0
+    dropped_evidence_ids: list[str] = field(default_factory=list)
     prompt_tokens: int = 0
     completion_tokens: int = 0
     stop_reason: str = ""
@@ -149,7 +183,7 @@ class ReActAgent(DiagnosisSystem):
             results: list[ToolMessage] = []
             for call in last.tool_calls:
                 if call["name"] == FINAL_TOOL:
-                    results.append(self._handle_submit(call, run))
+                    results.append(self._handle_submit(call, run, session.observed_evidence_ids))
                 elif call["name"] in net_tools:
                     out = net_tools[call["name"]].invoke({**call, "type": "tool_call"})
                     results.append(out)
@@ -197,12 +231,11 @@ class ReActAgent(DiagnosisSystem):
         graph.add_edge("nudge", "agent")
         return graph.compile()
 
-    def _handle_submit(self, call: dict[str, Any], run: _Run) -> ToolMessage:
+    def _handle_submit(self, call: dict[str, Any], run: _Run, observed: set[str]) -> ToolMessage:
         if run.diagnosis is not None:
             return ToolMessage("Diagnosis already accepted.", tool_call_id=call["id"])
         try:
-            run.diagnosis = Diagnosis.model_validate(call.get("args") or {})
-            return ToolMessage("Diagnosis accepted.", tool_call_id=call["id"])
+            diagnosis = Diagnosis.model_validate(call.get("args") or {})
         except ValidationError as exc:
             run.invalid_submits += 1
             problems = "; ".join(
@@ -213,6 +246,39 @@ class ReActAgent(DiagnosisSystem):
                 f"Invalid diagnosis, fix it and call {FINAL_TOOL} again: {problems}",
                 tool_call_id=call["id"],
             )
+
+        unseen = unseen_evidence_ids(diagnosis, observed)
+        problems = fault_node_problems(diagnosis)
+        if unseen:
+            problems.append(
+                f"these evidence IDs never appeared in your tool results: {unseen}. Cite only IDs "
+                "you have seen; an absent record has no ID, so cite the record that shows the "
+                "cause, or call the tool first."
+            )
+        if problems and run.invalid_submits + 1 < self.max_submit_attempts:
+            run.invalid_submits += 1
+            run.verifier_rejections += 1
+            return ToolMessage(
+                f"Diagnosis rejected by the verifier, fix it and call {FINAL_TOOL} again: "
+                + " ".join(problems),
+                tool_call_id=call["id"],
+            )
+        if unseen:  # last attempt: keep the diagnosis, drop the citations nobody observed
+            bad = set(unseen)
+            diagnosis = diagnosis.model_copy(
+                update={
+                    "evidence": [e for e in diagnosis.evidence if e.evidence_id not in bad],
+                    "ruled_out": [
+                        r.model_copy(
+                            update={"evidence_ids": [i for i in r.evidence_ids if i not in bad]}
+                        )
+                        for r in diagnosis.ruled_out
+                    ],
+                }
+            )
+            run.dropped_evidence_ids = unseen
+        run.diagnosis = diagnosis
+        return ToolMessage("Diagnosis accepted.", tool_call_id=call["id"])
 
     # ------------------------------------------------------------------ run
 
@@ -234,6 +300,8 @@ class ReActAgent(DiagnosisSystem):
             "llm_turns": run.llm_turns,
             "nudges": run.nudges,
             "invalid_submits": run.invalid_submits,
+            "verifier_rejections": run.verifier_rejections,
+            "dropped_evidence_ids": run.dropped_evidence_ids,
             "tool_calls": ctx.session.tool_calls,
             "transcript": run.transcript,
         }
