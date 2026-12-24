@@ -66,9 +66,18 @@ device (for r1/r2/r3 eth1 that is the matching sw1 port).
 5. Logs contain benign background noise: filter `search_logs` by device, daemon, severity or a \
 narrow regex. Replay data only has ping/traceroute between hosts h1-h4.
 
+## Choosing the fault type (name the mechanism, not the symptom)
+- A port of sw1 that is down is `link_down_remote` with root-cause node sw1. A router interface \
+that is administratively down (no UP flag) is `link_down_local` on that router, even when the \
+peer is isp or another router. `link_down_remote` is only for sw1; `link_down_local` never is.
+- An iptables rule that matches TCP port 179 between the eBGP peers is `bgp_tcp_blocked`, even \
+though it is an ACL rule. `acl_block_traffic` is for rules that block host-to-host traffic.
+
 ## Final answer: call `{final_tool}`
-- Cite ONLY evidence_id values that appeared in tool results. Never invent IDs and never cite \
-something that is absent (e.g. a missing route): cite the record that shows the problem instead.
+- Cite ONLY evidence_id values that appeared in YOUR tool results (topo:lab only after calling \
+`get_topology`). An absent record (e.g. a missing route) has no ID: cite the record that shows \
+the cause instead (BGP peer, interface, OSPF neighbor, ACL rule). Your answer is checked and \
+returned to you if it cites an ID you have not seen.
 - candidates: up to 3 nodes (r1 r2 r3 r4 r5 isp sw1 h1 h2 h3 h4), confidence 0-1, highest first.
 - status "diagnosed" needs a real fault_type and a candidate; "no_fault" needs fault_type \
 "no_fault" and no candidates; "escalate" if the evidence stays contradictory.
