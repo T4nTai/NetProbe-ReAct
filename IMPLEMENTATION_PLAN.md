@@ -2,6 +2,9 @@
 
 Kế hoạch này cụ thể hóa proposal [Group1_B2_Proposal.pdf](Group1_B2_Proposal.pdf) thành lộ trình kỹ thuật rõ ràng, đảm bảo tiến độ, tính công bằng thực nghiệm và khả năng demo thực tế.
 
+> [!NOTE]
+> **Cập nhật 24/12/2026**: dataset chính thức chuyển sang **v5** và **A2 chính thức là bản LangGraph trên `main`**. Xem [mục 4](#4-trạng-thái-hiện-tại--quyết-định-đã-chốt-24122026) để biết trạng thái và các việc còn lại.
+
 ---
 
 ## 1. Kiến trúc & Cấu trúc thư mục dự án đề xuất
@@ -14,7 +17,7 @@ Big-Project/
 │   └── scripts/                  # deploy.sh, reset_lab.sh, health_check.sh
 ├── datagen/                      # Pipeline gieo lỗi & sinh dataset
 │   ├── injectors/                # 9 module gieo lỗi (bao gồm no_fault)
-│   ├── noise_gen.py              # Sinh log nhiễu 3 mức (N0≈50, N1≈500, N2≈5000)
+│   ├── noise_gen.py              # Sinh log nhiễu 3 mức (v5: N0=200, N1=500, N2=5000 dòng)
 │   ├── collector.py              # Thu thập logs, vtysh, ip link, iptables, probes
 │   ├── alert_gen.py              # Sinh alert.json theo triệu chứng người dùng
 │   └── generate_dataset.py       # Chạy batch, gắn evidence_id, chia 30% dev / 70% test
@@ -27,15 +30,15 @@ Big-Project/
 │   ├── h0_hot_device.py          # H0: thiết bị nhiều log bất thường nhất
 │   ├── b0_playbook.py            # B0: cây quyết định cố định
 │   ├── b1_single_shot.py         # B1 & B1-log: LLM đọc toàn bộ một lần
-│   ├── e1_nika_react.py          # E1: tái triển khai NIKA-ReAct
 │   └── e2_static_analyzer.py     # E2: Batfish-Static / phân tích tĩnh cấu hình
 ├── agent/                        # Hệ thống đề xuất (A2)
 │   ├── prompts.py                # System prompt bối cảnh lab (topology, IP, cost chuẩn)
-│   ├── graph.py                  # LangGraph ReAct (Thought → Action → Observation)
-│   └── verifier.py               # Kiểm tra ràng buộc (≤15 calls, evidence ID có thật)
+│   ├── graph.py                  # LangGraph ReAct (Thought → Action → Observation), kiểm tra ≤15 calls & evidence ID
+│   ├── llm.py                    # Client LLM dùng chung (OpenAI-compatible, cấu hình qua .env)
+│   └── e1_nika.py                # E1: tái triển khai NIKA-ReAct (đối chứng ngoài)
 ├── eval/                         # Đánh giá thống nhất
 │   ├── evaluator.py              # Chấm Accuracy, NIKA 3-tier, NetOpsBench, Safety
-│   ├── run_benchmark.py          # Chạy batch 7 cấu hình × 3 runs (N1) × N0/N1/N2
+│   ├── run_benchmark.py          # Chạy batch 7 cấu hình × 3 runs (N1) × N0/N1/N2, --workers/--resume
 │   └── report_plots.py           # Xuất bảng kết quả, confusion matrix, biểu đồ
 ├── demo/                         # Giao diện/CLI demo chế độ Live & Replay
 └── data/                         # Dataset sinh ra (dev/, test/) — gitignore nếu nặng
@@ -80,8 +83,9 @@ flowchart LR
   3. `bgp_neighbor_misconfig`, `bgp_tcp_blocked`
   4. `acl_block_traffic`
   5. `no_fault`
-- Cài đặt `collector.py` (gom `ospfd`/`bgpd` logs, `ip monitor link`, `vtysh json`, `ip -s -j link`, `iptables -L -n -v`, `ping`/`traceroute`) và `noise_gen.py` (bơm nhiễu có kiểm soát ở 3 mức `N0 ≈ 50`, `N1 ≈ 500`, `N2 ≈ 5.000` dòng).
-- Chạy sinh dữ liệu (~111–180 incidents, nên cân nhắc tăng nhẹ lên ~150–180 để mỗi nhóm con có đủ mẫu) và viết script QA kiểm tra không có incident bị lỗi thu thập.
+- Cài đặt `collector.py` (gom `ospfd`/`bgpd` logs, `ip monitor link`, `vtysh json`, `ip -s -j link`, `iptables -L -n -v`, `ping`/`traceroute`) và `noise_gen.py` (bơm nhiễu có kiểm soát ở 3 mức `N0`, `N1`, `N2`; dataset v5 dùng `200 / 500 / 5.000` dòng mỗi incident).
+- Chạy sinh dữ liệu và viết script QA kiểm tra không có incident bị lỗi thu thập.
+  - **Đã chốt (v5)**: 117 incidents = 36 `dev` + 81 `test` (9 nhóm × 4/9), tách dev/test theo nhóm cấu hình (0 trùng), QA 0 lỗi. Chi tiết: [docs/dataset_v5.md](docs/dataset_v5.md). Các bản v1–v4 bị rò rỉ dữ liệu nên không dùng cho số liệu chính thức.
 
 > [!IMPORTANT]
 > **Quy tắc vàng**: Sau khi chia `dev`/`test`, **khóa chặt tập `test`**. Mọi bước tinh chỉnh prompt, tool và debug chỉ được thực hiện trên tập `dev`.
@@ -145,10 +149,10 @@ flowchart LR
 | Hạng mục | Cấu hình đã chốt | Lưu ý kỹ thuật |
 | :--- | :--- | :--- |
 | **Môi trường Lab** | **1 máy Linux riêng** (Docker + Containerlab) | Chạy native ổn định nhất cho FRR, Linux bridge `SW1`, `iptables` và `ip monitor`. |
-| **LLM Backbone** | **DeepSeek API (`deepseek-chat`)** | Tương thích OpenAI SDK / `langchain-openai` (`base_url="https://api.deepseek.com"`), hỗ trợ tốt Tool Calling, JSON mode, `temperature=0` và có automatic context caching giúp giảm mạnh chi phí cho vòng lặp ReAct. |
+| **LLM Backbone** | **Họ DeepSeek qua API tương thích OpenAI** (hiện dùng `deepseek-v4.1-flash-1214`) | Cấu hình qua `.env` (`DEEPSEEK_BASE_URL`, `LLM_MODEL`, `LLM_THINKING=disabled`, `LLM_TEMPERATURE=0`). Mọi hệ thống LLM (`B1`, `B1-log`, `A2`, `E1`) phải dùng **cùng một model và cùng cấu hình** cho bảng kết quả chính thức. |
 | **Xử lý tràn context (`B1` ở `N2`)** | Giới hạn token đầu vào + ghi log rõ chính sách cắt | Ở `N2 ≈ 5.000` dòng log, cần đếm token trước khi gọi `B1`; nếu vượt context window của `deepseek-chat` thì ưu tiên giữ cửa sổ log quanh timestamp của `alert` và ghi nhận minh bạch trong báo cáo. |
 | **Chạy Batch & Resilience** | Lưu checkpoint theo `incident_id` + retry/backoff | Tránh chạy lại từ đầu nếu gặp timeout/rate-limit trong quá trình benchmark 3× lặp lại. |
-| **Cỡ tập dữ liệu** | ~111–180 incidents (30% dev / 70% test) | Nếu script sinh tự động chạy ổn, ưu tiên ~150–180 incidents để mỗi nhóm con có đủ mẫu thống kê. |
+| **Cỡ tập dữ liệu** | **Dataset v5: 117 incidents (36 dev / 81 test)** | Mức nhiễu `N0/N1/N2 = 200/500/5.000` dòng. Lỗi phía xa luôn ở `SW1` nên cần báo cáo thêm độ chính xác đến cổng (xem [docs/dataset_v5.md](docs/dataset_v5.md)). |
 | **Phương án `E2`** | Batfish-Static hoặc Static Analyzer tự viết | Thử nghiệm Batfish tối đa 2 ngày; nếu vướng `iptables`/FRR thì chuyển sang Static Analyzer dựa trên snapshot (vẫn đảm bảo công bằng dữ liệu). |
 
 ### 3.2 Phân công song song cho 2 thành viên
@@ -161,3 +165,38 @@ flowchart LR
 | **Tuần 2–4** | Code 9 fault injectors, `collector.py`, `noise_gen.py` (`N0/N1/N2`), `alert_gen.py`; sinh bộ dataset `dev`/`test` và chạy QA. | Code & test các baseline nội bộ (`H0`, `B0`, `B1`, `B1-log`) trên mock data rồi chạy thử trên tập `dev` ngay khi có. |
 | **Tuần 5–7** | Code `LiveBackend` (`docker exec`), kiểm thử trực tiếp trên Containerlab; triển khai `E2` (Batfish / Static Analyzer). | Code & tinh chỉnh Agent `A2` (LangGraph + DeepSeek `deepseek-chat`) và `E1` (NIKA-ReAct) trên tập `dev`. |
 | **Tuần 8–10** | Hỗ trợ chạy benchmark, dựng kịch bản Demo Live trên máy Linux, kiểm tra định tính kết quả mạng. | Chạy batch benchmark chính thức trên tập `test` (`N0/N1/N2`, 3 runs `N1`), xuất bảng/biểu đồ và hoàn thiện báo cáo. |
+
+---
+
+## 4. Trạng thái hiện tại & quyết định đã chốt (24/12/2026)
+
+### 4.1 Quyết định đã chốt
+
+| Hạng mục | Quyết định |
+| :--- | :--- |
+| **Dataset** | Dùng **v5** cho toàn bộ số liệu chính thức (`data/releases/b2_dataset_v5.zip`, PR #11). Dữ liệu v4 chỉ để tham khảo. |
+| **A2 chính thức** | Bản **LangGraph ReAct trên `main`** (`agent/graph.py`, `agent/prompts.py`). Bản viết lại trên nhánh `codex/a2-hybrid` **không merge**. |
+| **Số cấu hình** | Giữ đủ **7 cấu hình**: `H0, B0, B1, B1-log, A2, E1, E2`. **E1 không bị bỏ**: code đã có (`agent/e1_nika.py`, PR #9), chỉ chưa chạy trên v5. |
+| **Giao thức chạy** | Mỗi hệ thống LLM: `N0 ×1`, `N1 ×3`, `N2 ×1` = 180 lượt trên dev; hệ thống không dùng LLM: 108 lượt. Tập `test` chỉ chạy **một lần** sau khi chốt cấu hình. |
+
+### 4.2 Kết quả trên `dev` v5 (code `main`, RCA %)
+
+| Hệ thống | N0 | N1 (TB ± SD, 3 runs) | N2 | Trạng thái |
+| :--- | ---: | ---: | ---: | :--- |
+| `A2` | 100 | 99,07 ± 1,60 | 94,44 | ✅ 177/180, 0 hành động nguy hiểm, 0 vượt 15 calls |
+| `B0` | 100 | 100 | 100 | ✅ |
+| `E2` | 100 | 100 | 100 | ✅ |
+| `H0` | 38,9 | 33,3 | 27,8 | ✅ |
+| `B1` | – | – | – | ⏳ chưa chạy trên v5 |
+| `B1-log` | – | – | – | ⏳ chưa chạy trên v5 |
+| `E1` | – | – | – | ⏳ chưa chạy trên v5 |
+
+Ba ca A2 sai đều đúng thiết bị nhưng nhầm loại lỗi: 2 ca nhầm `link_down_local` ↔ `link_down_remote`, 1 ca nhầm `bgp_tcp_blocked` → `acl_block_traffic`. Có 16 lượt trích dẫn evidence ID không hợp lệ (11 ID không tồn tại, 5 ID chưa quan sát qua tool), cần xử lý khi tinh chỉnh.
+
+### 4.3 Việc còn lại
+
+1. Chạy `B1`, `B1-log`, `E1` trên dev v5 để có bảng đủ 7 cấu hình cùng một bộ code.
+2. Tinh chỉnh `A2` trên dev: chặn evidence ID không hợp lệ, phân biệt lỗi phía gần/phía xa trên cùng liên kết.
+3. Chốt cấu hình, chạy benchmark chính thức trên `test` **một lần** cho cả 7 cấu hình.
+4. Phân tích lỗi theo các lát cắt ở Giai đoạn 6, kèm độ chính xác đến cổng.
+5. Demo Live trên lab với `A2` và hoàn thiện báo cáo cuối kỳ.
