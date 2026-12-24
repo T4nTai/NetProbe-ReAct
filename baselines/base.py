@@ -71,11 +71,11 @@ def _b0() -> DiagnosisSystem:
     return PlaybookBaseline()
 
 
-def _b1(include_logs: bool) -> Callable[[], DiagnosisSystem]:
+def _b1(logs_only: bool) -> Callable[[], DiagnosisSystem]:
     def factory() -> DiagnosisSystem:
         from baselines.b1_single_shot import SingleShotBaseline
 
-        return SingleShotBaseline(include_logs=include_logs)
+        return SingleShotBaseline(logs_only=logs_only)
 
     return factory
 
@@ -101,8 +101,8 @@ def _a2() -> DiagnosisSystem:
 SYSTEM_FACTORIES: dict[str, Callable[[], DiagnosisSystem]] = {
     "H0": _h0,
     "B0": _b0,
-    "B1": _b1(include_logs=False),
-    "B1-log": _b1(include_logs=True),
+    "B1": _b1(logs_only=False),
+    "B1-log": _b1(logs_only=True),
     "E1": _e1,
     "E2": _e2,
     "A2": _a2,

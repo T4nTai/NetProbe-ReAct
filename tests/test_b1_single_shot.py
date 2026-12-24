@@ -16,6 +16,7 @@ from agent.llm import DeepSeekClient, LLMConfig, LLMResponse, count_tokens
 from baselines.b1_single_shot import (
     SingleShotBaseline,
     build_system_prompt,
+    log_page_offsets,
     select_logs,
 )
 from baselines.base import FatalSystemError, IncidentContext, get_system
@@ -194,10 +195,9 @@ def test_system_prompt_lists_every_fault_type() -> None:
     assert "Never invent IDs" in prompt
 
 
-def test_b1_prompt_has_snapshots_but_no_logs(incident: Path) -> None:  # noqa: F811
-    messages, observed, meta = SingleShotBaseline(False, FakeClient()).build_messages(
-        _ctx(incident)
-    )
+def test_b1_prompt_is_a_fixed_sample(incident: Path) -> None:  # noqa: F811
+    ctx = _ctx(incident, "N1")
+    messages, observed, meta = SingleShotBaseline(False, FakeClient()).build_messages(ctx)
     user = messages[1]["content"]
     for section in (
         "## ALERT",
@@ -206,32 +206,48 @@ def test_b1_prompt_has_snapshots_but_no_logs(incident: Path) -> None:  # noqa: F
         "## OSPF_NEIGHBORS",
         "## ACL",
         "## PING",
+        "## TRACEROUTE",
+        "## LOGS",
     ):
         assert section in user
-    assert "## LOGS" not in user
-    assert {"topo:lab", "iface:sw1:eth2", "acl:r1:FORWARD:1", "probe:ping:h1:h2"} <= observed
-    assert not any(e.startswith("log:") for e in observed)
+    assert {"topo:lab", "acl:r1:FORWARD:1", "probe:ping:h1:h4"} <= observed
+    assert not any(e.startswith(("iface:sw1", "iface:r2", "probe:ping:h1:h2")) for e in observed)
     assert '"raw"' not in user  # raw probe output is dropped to save tokens
-    assert meta["prompt_tokens_estimate"] > 0
+    # 9 fixed reads + 6 log pages, all counted against the 15-call budget.
+    assert ctx.session.tool_calls == 15
+    assert meta["input_mode"] == "sampled" and meta["log_lines_read"] == 300
 
 
-def test_b1_log_prompt_includes_logs(incident: Path) -> None:  # noqa: F811
-    messages, observed, meta = SingleShotBaseline(True, FakeClient()).build_messages(
-        _ctx(incident, "N1")
+def test_b1_log_reads_only_logs(incident: Path) -> None:  # noqa: F811
+    ctx = _ctx(incident, "N1")
+    messages, observed, meta = SingleShotBaseline(True, FakeClient()).build_messages(ctx)
+    user = messages[1]["content"]
+    assert user.startswith("## LOGS (300 of 500 lines; a fixed sample of 300 lines")
+    assert "## ALERT" not in user and "## TOPOLOGY" not in user
+    assert ctx.session.tool_calls == 6
+    assert (meta["log_lines_total"], meta["log_lines_kept"], meta["log_lines_dropped"]) == (
+        500,
+        300,
+        0,
     )
-    assert "## LOGS (500 of 500 lines" in messages[1]["content"]
-    assert meta["log_lines_kept"] == 500 and meta["log_lines_dropped"] == 0
-    assert sum(e.startswith("log:") for e in observed) == 500
+    assert all(e.startswith("log:") for e in observed) and len(observed) == 300
+
+
+def test_log_page_offsets_cover_start_and_end() -> None:
+    assert log_page_offsets(200) == [0, 50, 100, 150]
+    assert log_page_offsets(300) == [0, 50, 100, 150, 200, 250]
+    offsets = log_page_offsets(5000)
+    assert len(offsets) == 6 and offsets[0] == 0 and offsets[-1] == 5000 - 50
 
 
 def test_b1_log_truncates_to_budget(incident: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    monkeypatch.setenv("LLM_MAX_PROMPT_TOKENS", "30000")
+    monkeypatch.setenv("LLM_MAX_PROMPT_TOKENS", "4000")
     system = SingleShotBaseline(True, FakeClient())
     messages, _, meta = system.build_messages(_ctx(incident, "N2"))
-    assert 0 < meta["log_lines_kept"] < 5000
-    assert meta["log_lines_dropped"] == 5000 - meta["log_lines_kept"]
-    assert "far from the incident window were omitted" in messages[1]["content"]
-    assert count_tokens(messages[0]["content"] + messages[1]["content"]) <= 30000
+    assert 0 < meta["log_lines_kept"] < 300
+    assert meta["log_lines_dropped"] == 300 - meta["log_lines_kept"]
+    assert "omitted for the context limit" in messages[1]["content"]
+    assert count_tokens(messages[0]["content"] + messages[1]["content"]) <= 4000
 
 
 def test_select_logs_prefers_severity_then_incident_window() -> None:
@@ -277,8 +293,8 @@ def test_diagnose_returns_tokens_and_observed_ids(incident: Path) -> None:  # no
     out = SingleShotBaseline(False, client).diagnose(ctx)
     assert out.diagnosis.fault_type == "link_down_remote"
     assert (out.prompt_tokens, out.completion_tokens) == (1000, 50)
-    assert "iface:sw1:eth2" in out.extra_observed_ids
-    assert ctx.session.tool_calls == 0  # B1 reads data directly; no agent tool calls
+    assert "acl:r1:FORWARD:1" in out.extra_observed_ids
+    assert ctx.session.tool_calls == 15  # the fixed sample is read through the tool budget
     assert out.metadata["repair_attempts"] == 0
     assert len(client.requests) == 1
 
@@ -341,16 +357,16 @@ def test_registry_and_runner_metadata(incident: Path, tmp_path: Path) -> None:  
         (run_dir / "inc_0001.json").read_text(encoding="utf-8")
     )
     assert record.runtime_metrics.total_tokens == 1050
-    assert "iface:sw1:eth2" in record.runtime_metrics.observed_evidence_ids
+    assert all(e.startswith("log:") for e in record.runtime_metrics.observed_evidence_ids)
+    assert record.runtime_metrics.tool_calls == 4  # N0 = 200 lines = 4 pages
     meta = json.loads((run_dir / "inc_0001.meta.jsonl").read_text(encoding="utf-8"))
     assert meta["log_lines_total"] == NOISE_TARGETS["N0"]
 
 
 @pytest.mark.skipif(not (DEV_DIR / "index.json").is_file(), reason="data/dev not extracted")
 def test_real_dev_prompt_fits_context() -> None:
-    inc = list_incidents(DEV_DIR)[0]  # v4 incident IDs are random hashes
+    inc = list_incidents(DEV_DIR)[0]
     _, _, b1 = SingleShotBaseline(False, FakeClient()).build_messages(_ctx(inc, "N2"))
     _, _, b1_log = SingleShotBaseline(True, FakeClient()).build_messages(_ctx(inc, "N2"))
-    assert b1["prompt_tokens_estimate"] < 30000
-    assert b1_log["prompt_tokens_estimate"] <= 60000
-    assert b1_log["log_lines_dropped"] > 0  # N2 does not fit and must be truncated
+    assert b1["prompt_tokens_estimate"] < 30000 and b1_log["prompt_tokens_estimate"] < 30000
+    assert b1_log["log_lines_read"] == 300 and b1_log["log_lines_dropped"] == 0
