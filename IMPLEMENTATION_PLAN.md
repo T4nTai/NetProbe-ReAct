@@ -176,7 +176,8 @@ flowchart LR
 | :--- | :--- |
 | **Dataset** | Dùng **v5** cho toàn bộ số liệu chính thức (`data/releases/b2_dataset_v5.zip`, PR #11). Dữ liệu v4 chỉ để tham khảo. |
 | **A2 chính thức** | Bản **LangGraph ReAct trên `main`** (`agent/graph.py`, `agent/prompts.py`). Bản viết lại trên nhánh `codex/a2-hybrid` **không merge**. |
-| **Số cấu hình** | Giữ đủ **7 cấu hình**: `H0, B0, B1, B1-log, A2, E1, E2`. **E1 không bị bỏ**: code đã có (`agent/e1_nika.py`, PR #9), chỉ chưa chạy trên v5. |
+| **Số cấu hình** | Giữ đủ **7 cấu hình**: `H0, B0, B1, B1-log, A2, E1, E2`. **E1 không bị bỏ** (`agent/e1_nika.py`, PR #9). |
+| **B1 / B1-log** | **Đầu vào giới hạn, cố định cho mọi incident**: B1 đọc cảnh báo, topology, 6 bảng của R1, ping/traceroute H1→H4 và 300 dòng log (15 lượt); B1-log chỉ đọc 300 dòng log (6 lượt). Bản cũ đọc toàn bộ snapshot đạt 100% nên không phân biệt được các hệ thống. |
 | **Giao thức chạy** | Mỗi hệ thống LLM: `N0 ×1`, `N1 ×3`, `N2 ×1` = 180 lượt trên dev; hệ thống không dùng LLM: 108 lượt. Tập `test` chỉ chạy **một lần** sau khi chốt cấu hình. |
 
 ### 4.2 Kết quả trên `dev` v5 (code `main`, RCA %)
@@ -187,16 +188,15 @@ flowchart LR
 | `B0` | 100 | 100 | 100 | ✅ |
 | `E2` | 100 | 100 | 100 | ✅ |
 | `H0` | 38,9 | 33,3 | 27,8 | ✅ |
-| `B1` | – | – | – | ⏳ chưa chạy trên v5 |
-| `B1-log` | – | – | – | ⏳ chưa chạy trên v5 |
-| `E1` | – | – | – | ⏳ chưa chạy trên v5 |
+| `E1` | 100 | 100 | 97,22 | ✅ 179/180, không trích dẫn evidence ID |
+| `B1` | 88,89 | 92,59 ± 1,60 | 63,89 | ✅ 155/180, đầu vào giới hạn (15 lượt đọc) |
+| `B1-log` | 69,44 | 65,74 ± 1,60 | 13,89 | ✅ 101/180, chỉ 300 dòng log (6 lượt đọc) |
 
 Ba ca A2 sai đều đúng thiết bị nhưng nhầm loại lỗi: 2 ca nhầm `link_down_local` ↔ `link_down_remote`, 1 ca nhầm `bgp_tcp_blocked` → `acl_block_traffic`. Có 16 lượt trích dẫn evidence ID không hợp lệ (11 ID không tồn tại, 5 ID chưa quan sát qua tool), cần xử lý khi tinh chỉnh.
 
 ### 4.3 Việc còn lại
 
-1. Chạy `B1`, `B1-log`, `E1` trên dev v5 để có bảng đủ 7 cấu hình cùng một bộ code.
-2. Tinh chỉnh `A2` trên dev: chặn evidence ID không hợp lệ, phân biệt lỗi phía gần/phía xa trên cùng liên kết.
-3. Chốt cấu hình, chạy benchmark chính thức trên `test` **một lần** cho cả 7 cấu hình.
-4. Phân tích lỗi theo các lát cắt ở Giai đoạn 6, kèm độ chính xác đến cổng.
-5. Demo Live trên lab với `A2` và hoàn thiện báo cáo cuối kỳ.
+1. Tinh chỉnh `A2` trên dev: chặn evidence ID không hợp lệ, phân biệt lỗi phía gần/phía xa trên cùng liên kết.
+2. Chốt cấu hình, chạy benchmark chính thức trên `test` **một lần** cho cả 7 cấu hình.
+3. Phân tích lỗi theo các lát cắt ở Giai đoạn 6, kèm độ chính xác đến cổng.
+4. Demo Live trên lab với `A2` và hoàn thiện báo cáo cuối kỳ.

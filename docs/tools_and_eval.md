@@ -137,15 +137,23 @@ trong điểm recall, ngay cả khi E2 xác định đúng thiết bị và lo�
 Chạy các hệ thống này với client thật sẽ gửi telemetry tới nhà cung cấp đã cấu hình
 và có thể phát sinh chi phí.
 
-B1 thu thập topology, snapshot và probe qua các phương thức chỉ đọc của backend.
-B1-log bổ sung nhật ký theo mức nhiễu. Mô hình không chủ động gọi tool nên
-`tool_calls` bằng 0. Runner ghi nhận ID bằng chứng trong prompt để evaluator đối chiếu.
+Cả hai đọc một **mẫu cố định, giống nhau ở mọi incident**, qua cùng `ToolSession` với A2.
+Mỗi lượt đọc được tính vào giới hạn 15 tool call. Mô hình không tự chọn tool.
 
-Khi giới hạn token không đủ cho toàn bộ log, B1-log ưu tiên mức độ nghiêm trọng,
-sau đó chọn sự kiện gần trung điểm từ đầu cửa sổ tới lúc cảnh báo. Bộ chọn dùng
-mốc thời gian gốc trong bộ nhớ. Prompt chỉ chứa cảnh báo đã chuẩn hóa và số giây
-chênh lệch so với cảnh báo, không kèm ID incident hoặc ngày giờ thu thập.
-Xem `log_lines_kept`, `log_lines_dropped` và `prompt_tokens_estimate` trong metadata.
+| Hệ thống | Dữ liệu đưa vào prompt | Số lượt đọc |
+| --- | --- | --- |
+| B1 | Cảnh báo đã chuẩn hóa, topology, 6 bảng của R1 (interface, láng giềng OSPF, tham số OSPF, BGP, route, ACL), ping và traceroute H1 → H4, mẫu log | 9 + tối đa 6 = 15 |
+| B1-log | Chỉ mẫu log. Bỏ cả cảnh báo vì cảnh báo có thể chứa kết quả ping. | tối đa 6 |
+
+Mẫu log gồm tối đa 6 trang, mỗi trang 50 dòng (300 dòng). Nếu log dài hơn 6 trang
+thì đọc trang đầu và 5 trang cách đều tới cuối. Mẫu này thiên về R1 và đường H1 → H4,
+nên phần lớn sự cố nằm ngoài phạm vi B1 thấy được.
+
+Nếu mẫu vẫn vượt `LLM_MAX_PROMPT_TOKENS`, bộ chọn ưu tiên mức độ nghiêm trọng, sau đó
+chọn sự kiện gần trung điểm từ đầu cửa sổ tới lúc cảnh báo. Bộ chọn dùng mốc thời gian gốc
+trong bộ nhớ. Prompt chỉ chứa số giây chênh lệch so với cảnh báo, không kèm ID incident
+hoặc ngày giờ thu thập. Metadata ghi `input_mode`, `log_lines_total`, `log_lines_read`,
+`log_lines_kept`, `log_lines_dropped` và `prompt_tokens_estimate`.
 
 ## 8. Chạy song song
 

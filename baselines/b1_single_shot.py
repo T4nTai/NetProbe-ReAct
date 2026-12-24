@@ -1,24 +1,25 @@
-"""B1 / B1-log — single-shot LLM baselines.
+"""B1 / B1-log — single-shot LLM baselines with a fixed, limited input.
 
-The LLM gets everything at once in ONE prompt and answers in ONE call (plus at most one repair
-call if its JSON is invalid). No ReAct loop, no tool choice.
+The LLM gets one prompt and answers in ONE call (plus at most one repair call if its JSON is
+invalid). No ReAct loop, no tool choice: the data is a FIXED sample that does not depend on the
+incident, read through the same ``ToolSession`` as A2, so every read counts as a tool call.
 
-* **B1**: alert + topology/design baseline + every snapshot (interfaces, OSPF, BGP, routes, ACL)
-  + every host-to-host ping/traceroute.
-* **B1-log**: the same plus the incident logs at the run's noise level.
+* **B1** (<= 15 calls): alert + topology/design baseline + the six tables of r1 (interfaces,
+  OSPF neighbours, OSPF interfaces, BGP, routes, ACL) + ping and traceroute h1 -> h4 + a log
+  sample.
+* **B1-log** (<= 6 calls): only the log sample. The alert is left out because it can carry
+  probe results.
 
-Data is read through the backend's read-only tool methods (never ``label.json``), so B1 sees
-exactly what the tools would return. Those direct reads are not agent tool calls:
-``tool_calls`` stays 0 and every evidence ID put in the prompt is reported as observed.
-
-Context policy for B1-log (proposal: N2 ~ 5000 lines may not fit): logs are added until
-``LLM_MAX_PROMPT_TOKENS`` (default 60000) is reached, in this priority order:
+Log sample: up to ``LOG_PAGES`` pages of ``LOG_PAGE`` lines (300 lines). With more pages than
+that, the first page plus five pages evenly spaced to the end of the log are read. If the
+sample still exceeds ``LLM_MAX_PROMPT_TOKENS`` (default 60000), lines are kept by priority:
 
 1. higher severity first (critical > error > warning > notice > info > debug), as in log triage;
 2. then closest in time to the middle of the incident window ``[window_start, alert timestamp]``.
 
 Timing is used only by the log selector. The prompt shows offsets relative to the alert and
 omits the original ID and capture dates. The runner records log counts in the metadata file.
+Data is read through the tools only (never ``label.json``).
 """
 
 from __future__ import annotations
@@ -33,7 +34,8 @@ from pydantic import ValidationError
 from agent.llm import ChatClient, DeepSeekClient, LLMResponse, count_tokens
 from baselines.base import DiagnosisSystem, IncidentContext, SystemOutput
 from datagen.alert_gen import diagnostic_alert
-from tools.backend_base import ToolBackend, extract_evidence_ids
+from tools.backend_base import extract_evidence_ids
+from tools.network_tools import ToolSession
 from tools.replay_backend import ReplayBackend
 from tools.schemas import FAULT_TYPES, Diagnosis
 
@@ -43,6 +45,9 @@ ROUTERS = ("r1", "r2", "r3", "r4", "r5", "isp")
 ACL_DEVICES = ("r1", "r2", "r3", "r4", "r5", "isp", "sw1")
 HOSTS = ("h1", "h2", "h3", "h4")
 LOG_PAGE = 50
+LOG_PAGES = 6  # 6 x 50 = 300 sampled log lines
+SAMPLE_DEVICE = "r1"
+SAMPLE_PROBE = ("h1", "h4")
 PROMPT_MARGIN_TOKENS = 1500
 SEVERITY_RANK = {"critical": 0, "error": 1, "warning": 2, "notice": 3, "info": 4, "debug": 5}
 
@@ -64,9 +69,12 @@ SYSTEM_PROMPT = """You are a network operations engineer diagnosing ONE incident
 network (FRRouting routers r1-r5 in OSPF area 0 / AS 65001, eBGP r1<->isp AS 65100, Linux \
 bridge switch sw1 joining r1/r2/r3, hosts h1-h4).
 
-You receive the alert and ALL telemetry collected at incident time. Every record carries an \
-`evidence_id`. The design baseline is in the TOPOLOGY section (evidence_id topo:lab): any \
-deviation from its design_invariants is a misconfiguration.
+You receive a FIXED, LIMITED sample of the telemetry collected at incident time; it is the \
+same for every incident and may not cover the faulty device. Use only the supplied data. If \
+only LOGS are provided, no other measurements are available. Missing measurements do not \
+imply a healthy network. Every record carries an `evidence_id`. When a TOPOLOGY section \
+(evidence_id topo:lab) is provided, any deviation from its design_invariants is a \
+misconfiguration.
 
 Exactly one of these fault types is present (or none):
 {fault_list}
@@ -111,57 +119,53 @@ def _parse_ts(ts: str) -> datetime | None:
         return None
 
 
-def collect_snapshot_sections(backend: ToolBackend) -> list[tuple[str, Any]]:
-    """All non-log telemetry, read through the read-only tool methods."""
+def _read(session: ToolSession, tool: str, **args: Any) -> dict[str, Any]:
+    result = session.call(tool, **args)
+    if "error" in result:
+        raise RuntimeError(f"Cannot collect {tool}({args}): {result['error']}")
+    return _strip(result, "remaining_tool_calls")
+
+
+def collect_snapshot_sections(session: ToolSession) -> list[tuple[str, Any]]:
+    """Nine fixed reads, independent of the incident: topology, r1's six tables, h1->h4 probes."""
     sections: list[tuple[str, Any]] = [
-        ("TOPOLOGY", _strip(backend.get_topology(), "topology_file_exists"))
+        ("TOPOLOGY", _strip(_read(session, "get_topology"), "topology_file_exists"))
     ]
-
-    def per_device(
-        title: str, devices: tuple[str, ...], fetch: Any, drop: tuple[str, ...] = ()
-    ) -> None:
-        payload = {}
-        for dev in devices:
-            res = fetch(dev)
-            if "error" not in res:
-                payload[dev] = _strip(res, "device", "collected_at", "mode", *drop)
-        sections.append((title, payload))
-
-    per_device("INTERFACES", DEVICES, backend.get_interface_status)
-    per_device("OSPF_NEIGHBORS", OSPF_ROUTERS, backend.get_ospf_neighbors)
-    per_device("OSPF_INTERFACES", OSPF_ROUTERS, backend.get_ospf_interface)
-    per_device("BGP_SUMMARY", ("r1", "isp"), backend.get_bgp_summary)
-    per_device("ROUTES", ROUTERS, backend.get_routes)
-    per_device("ACL", ACL_DEVICES, backend.get_acl)
-
-    pings, traces = {}, {}
-    for src in HOSTS:
-        for dst in HOSTS:
-            if src == dst:
-                continue
-            ping = backend.ping(src, dst)
-            if "error" not in ping:
-                pings[f"{src}->{dst}"] = _strip(ping, "raw", "src", "dst")
-            trace = backend.traceroute(src, dst)
-            if "error" not in trace:
-                traces[f"{src}->{dst}"] = _strip(trace, "raw", "src", "dst")
-    sections.append(("PING", pings))
-    sections.append(("TRACEROUTE", traces))
+    for title, tool in (
+        ("INTERFACES", "get_interface_status"),
+        ("OSPF_NEIGHBORS", "get_ospf_neighbors"),
+        ("OSPF_INTERFACES", "get_ospf_interface"),
+        ("BGP_SUMMARY", "get_bgp_summary"),
+        ("ROUTES", "get_routes"),
+        ("ACL", "get_acl"),
+    ):
+        res = _read(session, tool, device=SAMPLE_DEVICE)
+        sections.append((title, {SAMPLE_DEVICE: _strip(res, "device", "collected_at", "mode")}))
+    src, dst = SAMPLE_PROBE
+    for tool in ("ping", "traceroute"):
+        res = _read(session, tool, src=src, dst=dst)
+        sections.append((tool.upper(), {f"{src}->{dst}": _strip(res, "raw", "src", "dst")}))
     return sections
 
 
-def collect_logs(backend: ToolBackend) -> list[dict[str, Any]]:
-    entries: list[dict[str, Any]] = []
-    offset = 0
-    while True:
-        page = backend.search_logs(limit=LOG_PAGE, offset=offset)
-        if "error" in page:
-            break
+def log_page_offsets(total: int) -> list[int]:
+    """All pages if they fit in LOG_PAGES, else page 0 plus pages evenly spaced to the end."""
+    pages = (total + LOG_PAGE - 1) // LOG_PAGE
+    if pages <= LOG_PAGES:
+        return list(range(0, total, LOG_PAGE))
+    last = total - LOG_PAGE
+    return [0] + [round(i * last / (LOG_PAGES - 1)) for i in range(1, LOG_PAGES)]
+
+
+def collect_logs(session: ToolSession) -> tuple[list[dict[str, Any]], int]:
+    """Read the fixed log sample; return (entries, total lines at this noise level)."""
+    first = _read(session, "search_logs", limit=LOG_PAGE, offset=0)
+    total = int(first.get("total_matched", 0))
+    entries = list(first.get("entries", []))
+    for offset in log_page_offsets(total)[1:]:
+        page = _read(session, "search_logs", limit=LOG_PAGE, offset=offset)
         entries.extend(page.get("entries", []))
-        offset += page.get("returned", 0)
-        if page.get("returned", 0) == 0 or offset >= page.get("total_matched", 0):
-            break
-    return entries
+    return entries, total
 
 
 def _log_line(e: dict[str, Any], reference: datetime | None) -> str:
@@ -210,11 +214,11 @@ def _extract_json(text: str) -> Any:
 
 
 class SingleShotBaseline(DiagnosisSystem):
-    """B1 (snapshots only) or B1-log (snapshots + logs) in a single LLM call."""
+    """B1 (fixed telemetry sample + logs) or B1-log (log sample only) in a single LLM call."""
 
-    def __init__(self, include_logs: bool, client: ChatClient | None = None) -> None:
-        self.include_logs = include_logs
-        self.name = "B1-log" if include_logs else "B1"
+    def __init__(self, logs_only: bool, client: ChatClient | None = None) -> None:
+        self.logs_only = logs_only
+        self.name = "B1-log" if logs_only else "B1"
         self._client = client
         self.max_prompt_tokens = int(os.getenv("LLM_MAX_PROMPT_TOKENS", "60000"))
 
@@ -230,41 +234,49 @@ class SingleShotBaseline(DiagnosisSystem):
     def build_messages(
         self, ctx: IncidentContext
     ) -> tuple[list[dict[str, str]], set[str], dict[str, Any]]:
-        backend = ctx.session.backend
+        session = ctx.session
+        backend = session.backend
         system = build_system_prompt()
-        parts = [f"## ALERT\n{_compact(diagnostic_alert(ctx.alert))}"]
+        parts: list[str] = []
         observed: set[str] = set()
-        for title, payload in collect_snapshot_sections(backend):
-            observed |= extract_evidence_ids(payload)
-            parts.append(f"## {title}\n{_compact(payload)}")
-        meta: dict[str, Any] = {"system": self.name, "noise_level": ctx.noise_level}
+        if not self.logs_only:
+            parts.append(f"## ALERT\n{_compact(diagnostic_alert(ctx.alert))}")
+            for title, payload in collect_snapshot_sections(session):
+                observed |= extract_evidence_ids(payload)
+                parts.append(f"## {title}\n{_compact(payload)}")
 
-        if self.include_logs:
-            # The runner strips capture times from ctx.alert. Read them only for local
-            # ranking and relative offsets, never serialize the raw Replay alert.
-            timing = backend.get_alert() if isinstance(backend, ReplayBackend) else ctx.alert
-            reference = _parse_ts(timing.get("timestamp", ""))
-            entries = collect_logs(backend)
-            base_tokens = count_tokens(system) + count_tokens("\n\n".join(parts))
-            budget = max(0, self.max_prompt_tokens - base_tokens - PROMPT_MARGIN_TOKENS)
-            kept, dropped = select_logs(entries, timing, budget)
-            observed |= {e["evidence_id"] for e in kept if e.get("evidence_id")}
-            header = (
-                f"## LOGS ({len(kept)} of {len(entries)} lines"
-                + (
-                    f"; {dropped} lower-severity lines far from the incident window were omitted"
-                    if dropped
-                    else ""
-                )
-                + "; format: evidence_id offset_from_alert device daemon severity message)"
+        # The runner strips capture times from ctx.alert. Read them only for local ranking and
+        # relative offsets, never serialize the raw Replay alert.
+        timing = backend.get_alert() if isinstance(backend, ReplayBackend) else ctx.alert
+        reference = _parse_ts(timing.get("timestamp", ""))
+        entries, total = collect_logs(session)
+        base_tokens = count_tokens(system) + count_tokens("\n\n".join(parts))
+        budget = max(0, self.max_prompt_tokens - base_tokens - PROMPT_MARGIN_TOKENS)
+        kept, dropped = select_logs(entries, timing, budget)
+        observed |= {e["evidence_id"] for e in kept if e.get("evidence_id")}
+        header = (
+            f"## LOGS ({len(kept)} of {total} lines"
+            + (
+                f"; a fixed sample of {len(entries)} lines, the rest were not read"
+                if total > len(entries)
+                else ""
             )
-            parts.append(header + "\n" + "\n".join(_log_line(e, reference) for e in kept))
-            meta.update(
-                log_lines_total=len(entries), log_lines_kept=len(kept), log_lines_dropped=dropped
-            )
+            + (f"; {dropped} lines omitted for the context limit" if dropped else "")
+            + "; format: evidence_id offset_from_alert device daemon severity message)"
+        )
+        parts.append(header + "\n" + "\n".join(_log_line(e, reference) for e in kept))
 
         user = "\n\n".join(parts)
-        meta["prompt_tokens_estimate"] = count_tokens(system) + count_tokens(user)
+        meta: dict[str, Any] = {
+            "system": self.name,
+            "noise_level": ctx.noise_level,
+            "input_mode": "logs_only" if self.logs_only else "sampled",
+            "log_lines_total": total,
+            "log_lines_read": len(entries),
+            "log_lines_kept": len(kept),
+            "log_lines_dropped": dropped,
+            "prompt_tokens_estimate": count_tokens(system) + count_tokens(user),
+        }
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         return messages, observed, meta
 
