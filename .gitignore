@@ -48,6 +48,7 @@ data/dev/*
 data/test/*
 !data/test/.gitkeep
 data/v4/
+data/v5/
 data/raw/
 data/tmp/
 results/*
