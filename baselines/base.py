@@ -39,10 +39,10 @@ class SystemOutput:
     diagnosis: Diagnosis
     prompt_tokens: int = 0
     completion_tokens: int = 0
-    # Evidence IDs the system saw outside tool calls (e.g. B1 receives a full data dump).
-    extra_observed_ids: set[str] = field(default_factory=set)
     # Free-form run details worth keeping (e.g. how many log lines B1-log had to drop).
     metadata: dict[str, Any] = field(default_factory=dict)
+    # The exact subset of session observations exposed to the model, when filtered.
+    visible_evidence_ids: set[str] | None = None
 
 
 class DiagnosisSystem(ABC):

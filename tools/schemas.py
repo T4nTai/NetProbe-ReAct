@@ -409,6 +409,7 @@ class SplitIndex(_InputModel):
 
 class Candidate(_OutputModel):
     node: NodeOrNone
+    interface: str | None = Field(default=None, min_length=1, max_length=64)
     confidence: float = Field(ge=0.0, le=1.0)
     reason: str
 
@@ -474,6 +475,8 @@ class Diagnosis(_OutputModel):
 
 
 class RuntimeMetrics(_OutputModel):
+    # Missing on legacy runs and systems without an answer verifier.
+    invalid_citation_attempts: int | None = Field(default=None, ge=0)
     tool_calls: int = Field(default=0, ge=0)
     latency_sec: float = Field(default=0.0, ge=0.0)
     prompt_tokens: int = Field(default=0, ge=0)
@@ -504,6 +507,7 @@ class BenchmarkRun(_OutputModel):
     noise_level: NoiseLevel
     run_id: int = Field(ge=1)
     incident_ids: list[str] = Field(min_length=1)
+    agent_version: str | None = None
 
 
 # ---------------------------------------------------------------------------

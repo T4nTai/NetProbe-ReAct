@@ -124,7 +124,7 @@ class _Lazy(DiagnosisSystem):
             Diagnosis(status="no_fault", fault_type="no_fault"),
             prompt_tokens=100,
             completion_tokens=10,
-            extra_observed_ids={"iface:sw1:eth2"},
+            visible_evidence_ids={"topo:lab"},
         )
 
 
@@ -139,7 +139,7 @@ def test_run_benchmark_writes_predictions_and_resumes(incident: Path, tmp_path: 
     assert (record.system, record.noise_level, record.run_id) == ("B1", "N2", 2)
     assert record.runtime_metrics.tool_calls == 1
     assert record.runtime_metrics.total_tokens == 110
-    assert set(record.runtime_metrics.observed_evidence_ids) == {"topo:lab", "iface:sw1:eth2"}
+    assert set(record.runtime_metrics.observed_evidence_ids) == {"topo:lab"}
     calls = (pred.parent / "inc_0001.calls.jsonl").read_text(encoding="utf-8").splitlines()
     assert json.loads(calls[0])["tool"] == "get_topology"
 

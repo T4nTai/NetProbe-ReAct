@@ -293,7 +293,7 @@ def test_diagnose_returns_tokens_and_observed_ids(incident: Path) -> None:  # no
     out = SingleShotBaseline(False, client).diagnose(ctx)
     assert out.diagnosis.fault_type == "link_down_remote"
     assert (out.prompt_tokens, out.completion_tokens) == (1000, 50)
-    assert "acl:r1:FORWARD:1" in out.extra_observed_ids
+    assert "acl:r1:FORWARD:1" in out.visible_evidence_ids
     assert ctx.session.tool_calls == 15  # the fixed sample is read through the tool budget
     assert out.metadata["repair_attempts"] == 0
     assert len(client.requests) == 1
@@ -370,3 +370,13 @@ def test_real_dev_prompt_fits_context() -> None:
     _, _, b1_log = SingleShotBaseline(True, FakeClient()).build_messages(_ctx(inc, "N2"))
     assert b1["prompt_tokens_estimate"] < 30000 and b1_log["prompt_tokens_estimate"] < 30000
     assert b1_log["log_lines_read"] == 300 and b1_log["log_lines_dropped"] == 0
+
+
+def test_evidence_ids_filtered_out_of_prompt_are_not_observed(incident):  # noqa: F811
+    from eval.run_benchmark import run_incident
+    system=SingleShotBaseline(True,FakeClient(json.dumps(GOOD_ANSWER)))
+    system.max_prompt_tokens=1
+    record, trace, metadata=run_incident(system,incident,"N1",1)
+    assert metadata["log_lines_kept"] == 0
+    assert any(c["evidence_ids"] for c in trace)
+    assert not record.runtime_metrics.observed_evidence_ids

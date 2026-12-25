@@ -3,7 +3,7 @@
 Kế hoạch này cụ thể hóa proposal [Group1_B2_Proposal.pdf](Group1_B2_Proposal.pdf) thành lộ trình kỹ thuật rõ ràng, đảm bảo tiến độ, tính công bằng thực nghiệm và khả năng demo thực tế.
 
 > [!NOTE]
-> **Cập nhật 24/12/2026**: dataset chính thức chuyển sang **v5** và **A2 chính thức là bản LangGraph trên `main`**. Xem [mục 4](#4-trạng-thái-hiện-tại--quyết-định-đã-chốt-24122026) để biết trạng thái và các việc còn lại.
+> **Cập nhật 24/12/2026**: dataset chính thức chuyển sang **v5** và **A2 chính thức là `agent.graph.ReActAgent`**. Xem [mục 4](#4-trạng-thái-hiện-tại--quyết-định-đã-chốt-24122026) để biết trạng thái và các việc còn lại.
 
 ---
 
@@ -175,12 +175,16 @@ flowchart LR
 | Hạng mục | Quyết định |
 | :--- | :--- |
 | **Dataset** | Dùng **v5** cho toàn bộ số liệu chính thức (`data/releases/b2_dataset_v5.zip`, PR #11). Dữ liệu v4 chỉ để tham khảo. |
-| **A2 chính thức** | Bản **LangGraph ReAct trên `main`** (`agent/graph.py`, `agent/prompts.py`). Bản viết lại trên nhánh `codex/a2-hybrid` **không merge**. |
+| **A2 chính thức** | Duy nhất **LangGraph ReAct của Nguyễn Tấn An** tại `agent.graph.ReActAgent`, phiên bản `react-verified-v1`. Dùng tên hệ thống `A2` trong runner. Xem [quy tắc kiểm chứng](docs/data_contract.md#hợp-đồng-của-a2-chính-thức). |
 | **Số cấu hình** | Giữ đủ **7 cấu hình**: `H0, B0, B1, B1-log, A2, E1, E2`. **E1 không bị bỏ** (`agent/e1_nika.py`, PR #9). |
 | **B1 / B1-log** | **Đầu vào giới hạn, cố định cho mọi incident**: B1 đọc cảnh báo, topology, 6 bảng của R1, ping/traceroute H1→H4 và 300 dòng log (15 lượt); B1-log chỉ đọc 300 dòng log (6 lượt). Bản cũ đọc toàn bộ snapshot đạt 100% nên không phân biệt được các hệ thống. |
 | **Giao thức chạy** | Mỗi hệ thống LLM: `N0 ×1`, `N1 ×3`, `N2 ×1` = 180 lượt trên dev; hệ thống không dùng LLM: 108 lượt. Tập `test` chỉ chạy **một lần** sau khi chốt cấu hình. |
 
-### 4.2 Kết quả trên `dev` v5 (code `main`, RCA %)
+### 4.2 Kết quả lịch sử trên `dev` v5 (mốc `ef41694`, RCA %)
+
+Bảng dưới ghi nhận cấu hình trước khi siết kiểm chứng và cập nhật evaluator.
+Cần đo lại A2 phiên bản `react-verified-v1` trên dev v5 và chấm bằng evaluator v3
+trước khi công bố kết quả mới. Không dùng số liệu A2 lịch sử thay cho phiên bản này.
 
 | Hệ thống | N0 | N1 (TB ± SD, 3 runs) | N2 | Trạng thái |
 | :--- | ---: | ---: | ---: | :--- |
@@ -196,6 +200,6 @@ Tinh chỉnh A2 (25/12/2026): bản trước sai 3 ca (đúng thiết bị nhưn
 
 ### 4.3 Việc còn lại
 
-1. Chốt cấu hình, chạy benchmark chính thức trên `test` **một lần** cho cả 7 cấu hình.
+1. Đo lại dev v5 và chốt cấu hình trước khi đánh giá chính thức cả 7 hệ thống. Giữ riêng kết quả cũ.
 2. Phân tích lỗi theo các lát cắt ở Giai đoạn 6, kèm độ chính xác đến cổng.
 3. Demo Live trên lab với `A2` và hoàn thiện báo cáo cuối kỳ.

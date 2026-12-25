@@ -116,7 +116,7 @@ def diagnose(lab: Mock, budget: int = 15) -> Diagnosis:
     alert = {"affected_hosts": ["h2", "h1"]}
     out = get_system("E2").diagnose(IncidentContext("opaque", "N2", alert, session))
     assert out.prompt_tokens == out.completion_tokens == 0
-    assert not out.extra_observed_ids
+    assert not out.visible_evidence_ids
     assert session.tool_calls <= budget and not session.refused_calls
     assert not {"search_logs", "ping", "traceroute"} & {c.tool for c in session.call_log}
     assert set(out.diagnosis.cited_evidence_ids) <= session.observed_evidence_ids

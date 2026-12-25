@@ -103,10 +103,11 @@ def run_incident(
         prompt_tokens=output.prompt_tokens,
         completion_tokens=output.completion_tokens,
     )
-    if output.extra_observed_ids:
-        metrics.observed_evidence_ids = sorted(
-            set(metrics.observed_evidence_ids) | output.extra_observed_ids
-        )
+    if output.visible_evidence_ids is not None:
+        if not output.visible_evidence_ids.issubset(session.observed_evidence_ids):
+            raise ValueError("Model-visible IDs cannot exceed the tool session")
+        metrics.observed_evidence_ids = sorted(output.visible_evidence_ids)
+    metrics.invalid_citation_attempts = output.metadata.get("invalid_citation_attempts")
     record = PredictionRecord(
         incident_id=incident_dir.name,
         system=system.name,
@@ -157,7 +158,21 @@ def run_benchmark(
                 noise_level=noise,
                 run_id=run_id,
                 incident_ids=[path.name for path in incidents],
+                agent_version=getattr(type(system), "agent_version", None),
             )
+            if manifest.agent_version:
+                previous = run_dir / RUN_MANIFEST_FILENAME
+                if previous.is_file():
+                    old = BenchmarkRun.model_validate_json(previous.read_bytes())
+                    if (
+                        old.agent_version != manifest.agent_version
+                        or set(old.incident_ids) != set(manifest.incident_ids)
+                        or (old.split, old.system, old.noise_level, old.run_id)
+                        != (split, system.name, noise, run_id)
+                    ):
+                        raise ValueError(f"Different A2 run in {run_dir}. Use a fresh --out.")
+                elif any(run_dir.glob("*.json")):
+                    raise ValueError(f"Unversioned A2 predictions in {run_dir}. Use a fresh --out.")
             _write_atomic(
                 run_dir / RUN_MANIFEST_FILENAME, manifest.model_dump_json(indent=2) + "\n"
             )

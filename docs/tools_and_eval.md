@@ -100,9 +100,22 @@ Quy tắc chấm:
 
 - Benchmark runner ghi `_run.json` trong mỗi thư mục lượt chạy. Evaluator dùng danh sách incident trong file đó để chấm `missing` khi thiếu prediction, kể cả khi cả lượt chạy thất bại. Với kết quả cũ chưa có manifest, evaluator xác định lượt chạy từ các prediction hiện có.
 - Các prediction thiếu hoặc không hợp lệ đều được tính là sai. Tham số `--incidents` xác định phạm vi chấm của lượt chạy được ghi trong manifest.
-- Tỉ lệ bằng chứng bịa kiểm tra cả `prediction.evidence` và `ruled_out[].evidence_ids`. Precision và recall dùng nhóm bằng chứng chính.
-- `escalate` được chấm như mọi câu trả lời khác và được đếm riêng.
-- `diagnosis_score_proxy` là trung bình 3 tầng NIKA, **chưa phải công thức NetOpsBench chính thức**. Cần đối chiếu paper trước khi đưa vào báo cáo.
+- Evaluator v3 chỉ cộng điểm cho ID chính có đúng định dạng, tồn tại trong incident
+  ở mức nhiễu đang xét và đã được quan sát. ID sai vẫn nằm trong mẫu số precision.
+  ID trong `ruled_out` chỉ tham gia kiểm tra trích dẫn sai. Với B1, các dòng log
+  bị cắt khỏi prompt không được tính là đã quan sát.
+- `escalate` tính vào số lượt dự kiến với 0 điểm RCA và định vị. Theo dõi thêm
+  `decision_coverage` để biết tỷ lệ có kết luận.
+- Trên các ca có nhãn cổng, `interface_accuracy` chỉ so tên cổng.
+  `node_interface_accuracy` yêu cầu đúng cả thiết bị top 1 và cổng.
+  `rca_interface_accuracy` yêu cầu thêm đúng loại lỗi. `diagnosis_score` chấm
+  0,5 cho thiết bị và 0,5 cho cổng khi có nhãn cổng, nếu không thì chấm theo
+  thiết bị. Ca khỏe đúng được 1 điểm. Dự đoán sai trạng thái có lỗi được 0 điểm.
+- `citation_audited_runs` đếm các dự đoán có số liệu kiểm chứng trước khi sửa.
+  Đọc cùng tổng `invalid_citation_attempts` và `hallucination_rate` của đầu ra cuối.
+- A2 chính thức dùng duy nhất `agent.graph.ReActAgent`. Runner ghi `agent_version`
+  vào `_run.json` và từ chối tái dùng thư mục A2 khác phiên bản hoặc khác tập ca.
+  Chọn `--out` mới cho mỗi thí nghiệm. Không gộp các lần chạy cũ với phiên bản này.
 
 ## 6. E2 — Phân tích tĩnh
 
@@ -161,7 +174,8 @@ hoặc ngày giờ thu thập. Metadata ghi `input_mode`, `log_lines_total`, `lo
 riêng, nên kết quả giống hệt khi chạy lần lượt; mặc định vẫn là `--workers 1`.
 
 ```bash
-python -m eval.run_benchmark --system A2 --split dev --noise N0 N1 N2 --workers 8 --resume
+python -m eval.run_benchmark --system A2 --data data/v5 --split dev --noise N0 N2 --workers 8 --out results/react-verified-v1 --resume
+python -m eval.run_benchmark --system A2 --data data/v5 --split dev --noise N1 --runs 3 --workers 8 --out results/react-verified-v1 --resume
 ```
 
 - API chính thức của DeepSeek nhận nhiều request đồng thời. Gateway Bee bản miễn phí chỉ cho

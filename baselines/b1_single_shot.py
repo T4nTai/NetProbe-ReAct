@@ -320,6 +320,6 @@ class SingleShotBaseline(DiagnosisSystem):
             diagnosis,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
-            extra_observed_ids=observed,
+            visible_evidence_ids=observed,
             metadata=meta,
         )

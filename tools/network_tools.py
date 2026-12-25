@@ -191,9 +191,9 @@ class ToolSession:
 
     def call(self, tool: str, **kwargs: Any) -> dict[str, Any]:
         """Run one tool. Always returns a dict; failures come back as ``{"error": ...}``."""
-        return self._call(tool, kwargs)
+        return self.call_raw(tool, kwargs)
 
-    def _call(self, tool: str, arguments: Any) -> dict[str, Any]:
+    def call_raw(self, tool: str, arguments: Any) -> dict[str, Any]:
         """Shared entry point for keyword calls and raw LangChain tool inputs."""
         log_args = dict(arguments) if isinstance(arguments, dict) else {"input": arguments}
         # Reserve the slot before validation or backend work. Backend calls run outside
@@ -335,7 +335,7 @@ def as_langchain_tools(session: ToolSession) -> list[StructuredTool]:
 
     def make(name: str):  # noqa: ANN202
         def run(tool_input: Any) -> str:
-            return json.dumps(session._call(name, tool_input), ensure_ascii=False)
+            return json.dumps(session.call_raw(name, tool_input), ensure_ascii=False)
 
         return run
 

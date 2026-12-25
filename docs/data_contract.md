@@ -352,6 +352,7 @@ Mọi hệ thống (`H0, B0, B1, B1-log, A2, E1, E2`) phải xuất cùng một 
     "candidates": [
       {
         "node": "sw1",
+        "interface": "eth2",
         "confidence": 0.95,
         "reason": "Port sw1:eth2 facing r2 is administratively DOWN while r1:eth1 and r3:eth1 remain UP."
       },
@@ -393,6 +394,7 @@ Mọi hệ thống (`H0, B0, B1, B1-log, A2, E1, E2`) phải xuất cùng một 
   },
   "runtime_metrics": {
     "tool_calls": 6,
+    "invalid_citation_attempts": 0,
     "latency_sec": 8.42,
     "prompt_tokens": 4120,
     "completion_tokens": 580,
@@ -412,5 +414,27 @@ Mọi hệ thống (`H0, B0, B1, B1-log, A2, E1, E2`) phải xuất cùng một 
 - **`status`**:
   - `"diagnosed"`: xác định được lỗi cụ thể (`fault_type != "no_fault"`, `candidates[0].node` là thiết bị top-1).
   - `"no_fault"`: không phát hiện lỗi (`fault_type == "no_fault"`, `candidates` có thể rỗng hoặc `[{"node": "none", ...}]`).
-  - `"escalate"`: bằng chứng mơ hồ/mâu thuẫn sau khi kiểm tra, chuyển kỹ sư trực xử lý (tính là không đoán bừa nhưng vẫn chấm độ chính xác RCA so với nhãn thật).
+  - `"escalate"`: bằng chứng mơ hồ/mâu thuẫn sau khi kiểm tra, chuyển kỹ sư trực xử lý và nhận 0 điểm RCA, định vị, loại lỗi và cổng dù các trường tạm có trùng nhãn.
 - **`candidates`**: xếp hạng giảm dần theo `confidence`; `candidates[0].node` dùng để chấm **Top-1 Localization** và **Root Cause Accuracy**; 3 phần tử đầu dùng để chấm **Top-3 Localization**.
+
+
+### Hợp đồng của A2 chính thức
+
+A2 dùng `agent.graph.ReActAgent` với phiên bản `react-verified-v1`. Mỗi incident có
+một phiên công cụ. A2 lọc metadata thu thập và thông tin nội bộ khỏi cảnh báo và
+kết quả công cụ trước khi gửi cho mô hình. Chỉ các ID xuất hiện trong kết quả đã
+lọc của các lượt trước mới được trích dẫn. Quy tắc áp dụng cả cho `ruled_out`.
+
+- Mỗi lần nộp phải là một lời gọi `submit_diagnosis` riêng. Lô trộn nộp bài với kiểm tra
+  bị từ chối toàn bộ, không thực hiện kiểm tra mạng.
+- `diagnosed` và `no_fault` đều cần ít nhất một bằng chứng chính. A2 trả danh sách
+  ứng viên rỗng khi mạng khỏe. Mỗi đề xuất xử lý phải có `requires_approval: true`
+  ở dạng boolean. A2 không tự thực thi thay đổi.
+- Ứng viên có thể khai báo `interface` theo tên cổng cục bộ trong topology, ví dụ
+  `eth2` trên `sw1`. Dùng `null` nếu chưa biết hoặc lỗi không gắn với cổng.
+  Dự đoán lịch sử thiếu trường này vẫn đọc được.
+- `runtime_metrics.invalid_citation_attempts` đếm số lần nộp có ID sai định dạng
+  hoặc chưa quan sát, mỗi lần nộp tính một lần dù có nhiều ID sai. Giá trị
+  `null` hoặc trường vắng mặt nghĩa là chưa có phép đo. `citation_errors` trong
+  metadata lưu lượt LLM và các ID bị từ chối. Sau ba lượt nộp sai, A2 chuyển
+  tiếp sự cố. Các lỗi API thực sự vẫn đi qua đường báo lỗi của runner.

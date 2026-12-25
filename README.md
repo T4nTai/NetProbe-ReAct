@@ -68,6 +68,15 @@ python -m eval.run_benchmark --system H0 --data data/v4 --split dev --noise N0 N
 Runner dùng `data/` khi bỏ qua `--data`. Tập `test` chỉ dùng để chấm chính thức
 sau khi chốt hệ thống. So sánh các hệ thống trên cùng phiên bản dữ liệu.
 
+## A2 chính thức và dữ liệu v5
+
+Hệ thống `A2` chỉ dùng [ReActAgent](agent/graph.py) của Nguyễn Tấn An.
+Phiên bản `react-verified-v1` dùng LangGraph và bộ kiểm chứng bằng chứng, thiết bị,
+cổng và quyền phê duyệt. Dùng `data/releases/b2_dataset_v5.zip` cho thực nghiệm
+chính thức. Giải nén vào `data/v5/` và truyền `--data data/v5` cho runner.
+Xem [hướng dẫn chấm điểm](docs/tools_and_eval.md) và [kế hoạch](IMPLEMENTATION_PLAN.md).
+Dùng thư mục kết quả mới. Không tiếp tục một lượt chạy từ phiên bản cũ.
+
 ## Giải nén Dataset v3 (36 `dev` / 81 `test`)
 
 Bản v3 nằm tại `data/releases/b2_dataset_v3.zip`. Giải nén vào `data/` để dùng
