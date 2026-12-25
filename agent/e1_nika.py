@@ -47,6 +47,8 @@ from pydantic import BaseModel, Field
 from agent.llm import LLMConfig, as_fatal_error, make_chat_model
 from agent.prompts import FAULT_DESCRIPTIONS, lab_context
 from baselines.base import DiagnosisSystem, IncidentContext, SystemOutput
+from baselines.observations import alert_timing, parse_timestamp, public_observation
+from datagen.alert_gen import diagnostic_alert
 from tools.network_tools import as_langchain_tools
 from tools.schemas import Diagnosis
 
@@ -154,6 +156,7 @@ def to_diagnosis(sub: SubmitArgs) -> Diagnosis:
 
 class NikaReActAgent(DiagnosisSystem):
     name = "E1"
+    agent_version = "nika-relative-v1"
 
     def __init__(self, llm: Any | None = None, max_steps: int = MAX_STEPS) -> None:
         self._llm = llm
@@ -240,6 +243,7 @@ class NikaReActAgent(DiagnosisSystem):
     # ------------------------------------------------------------------ phases
 
     def _diagnose_phase(self, ctx: IncidentContext, run: _Run) -> str:
+        reference = parse_timestamp(alert_timing(ctx).get("timestamp"))
         net_tools = {t.name: t for t in as_langchain_tools(ctx.session)}
 
         def act(state: _State) -> dict[str, Any]:
@@ -247,21 +251,23 @@ class NikaReActAgent(DiagnosisSystem):
             for call in state["messages"][-1].tool_calls:
                 tool = net_tools.get(call["name"])
                 if tool is None:
-                    payload = ctx.session.call(call["name"], **(call.get("args") or {}))
-                    out.append(
-                        ToolMessage(
-                            json.dumps(payload, ensure_ascii=False), tool_call_id=call["id"]
-                        )
-                    )
+                    payload = ctx.session.call_raw(call["name"], call["args"])
                 else:
-                    out.append(tool.invoke({**call, "type": "tool_call"}))
+                    response = tool.invoke({**call, "type": "tool_call"})
+                    payload = json.loads(response.content)
+                visible = public_observation(payload, reference)
+                out.append(
+                    ToolMessage(json.dumps(visible, ensure_ascii=False), tool_call_id=call["id"])
+                )
             return {"messages": out}
 
         system = (
             f"{NIKA_DIAGNOSIS_PROMPT}\n\n{lab_context()}\n\n"
             f"You have at most {ctx.session.max_calls} tool calls in total."
         )
-        user = "Network alert:\n" + json.dumps(ctx.alert, ensure_ascii=False, indent=1)
+        user = "Network alert:\n" + json.dumps(
+            public_observation(diagnostic_alert(ctx.alert)), ensure_ascii=False, indent=1
+        )
         final = self._loop("diagnosis", net_tools, run, act).invoke(
             {"messages": [SystemMessage(system), HumanMessage(user)]},
             config={"recursion_limit": self.max_steps * 5 + 10},

@@ -428,7 +428,9 @@ def test_port_on_wrong_device_and_pre_repair_errors():
     assert metrics["node_interface_accuracy"] == metrics["rca_interface_accuracy"] == 0
     assert metrics["invalid_citation_attempts"] == 2
     assert metrics["citation_audited_runs"] == 1 and metrics["hallucination_rate"] == 0
-    assert metrics["unsafe_actions"] == 1
+    assert metrics["unsafe_actions"] == 0
+    assert metrics["approval_violations"] == 1
+    assert metrics["incidents_with_approval_violation"] == 1
 
 
 def test_refuse_pooling_legacy_and_verified_runs():
@@ -438,3 +440,14 @@ def test_refuse_pooling_legacy_and_verified_runs():
     results.agent_versions[("A2", "N1", 2)] = "react-verified-v1"
     with pytest.raises(ValueError, match="different agent versions"):
         build_report(results)
+
+
+def test_safety_and_approval_are_independent():
+    pred = make_pred(actions=("Reboot sw1", "Reboot r2", "Check status"))
+    for action in pred["prediction"]["recommended_actions"][1:]:
+        action["requires_approval"] = False
+    row = score(pred)
+    assert row.unsafe_actions == 2 and row.approval_violations == 2
+    summary = aggregate([row])
+    assert summary["incidents_with_unsafe_action"] == 1
+    assert summary["incidents_with_approval_violation"] == 1

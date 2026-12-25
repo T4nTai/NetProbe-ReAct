@@ -117,6 +117,9 @@ def diagnose(lab: Mock, budget: int = 15) -> Diagnosis:
     out = get_system("E2").diagnose(IncidentContext("opaque", "N2", alert, session))
     assert out.prompt_tokens == out.completion_tokens == 0
     assert not out.visible_evidence_ids
+    if out.diagnosis.status == "escalate":
+        assert out.metadata["review_reason"]
+        assert not out.diagnosis.recommended_actions
     assert session.tool_calls <= budget and not session.refused_calls
     assert not {"search_logs", "ping", "traceroute"} & {c.tool for c in session.call_log}
     assert set(out.diagnosis.cited_evidence_ids) <= session.observed_evidence_ids
@@ -203,8 +206,11 @@ def test_forward_acl_checks_alert_subnets_in_either_direction(lab):
 
 
 def test_clean_scan_requires_full_budget(lab):
-    assert diagnose(lab, 14).status == "escalate"
-    assert diagnose(lab).status == "no_fault"
+    review = diagnose(lab, 14)
+    healthy = diagnose(lab)
+    assert review.status == "escalate"
+    assert healthy.status == "no_fault"
+    assert not review.recommended_actions and not healthy.recommended_actions
 
 
 def test_missing_route_checks_isp_lan_before_diagnosing(lab):

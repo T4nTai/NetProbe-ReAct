@@ -175,7 +175,7 @@ flowchart LR
 | Hạng mục | Quyết định |
 | :--- | :--- |
 | **Dataset** | Dùng **v5** cho toàn bộ số liệu chính thức (`data/releases/b2_dataset_v5.zip`, PR #11). Dữ liệu v4 chỉ để tham khảo. |
-| **A2 chính thức** | Duy nhất **LangGraph ReAct của Nguyễn Tấn An** tại `agent.graph.ReActAgent`, phiên bản `react-verified-v1`. Dùng tên hệ thống `A2` trong runner. Xem [quy tắc kiểm chứng](docs/data_contract.md#hợp-đồng-của-a2-chính-thức). |
+| **A2 chính thức** | Duy nhất **LangGraph ReAct của Nguyễn Tấn An** tại `agent.graph.ReActAgent`, phiên bản `react-verified-v2`. Dùng tên hệ thống `A2` trong runner. Xem [quy tắc kiểm chứng](docs/data_contract.md#hợp-đồng-của-a2-chính-thức). |
 | **Số cấu hình** | Giữ đủ **7 cấu hình**: `H0, B0, B1, B1-log, A2, E1, E2`. **E1 không bị bỏ** (`agent/e1_nika.py`, PR #9). |
 | **B1 / B1-log** | **Đầu vào giới hạn, cố định cho mọi incident**: B1 đọc cảnh báo, topology, 6 bảng của R1, ping/traceroute H1→H4 và 300 dòng log (15 lượt); B1-log chỉ đọc 300 dòng log (6 lượt). Bản cũ đọc toàn bộ snapshot đạt 100% nên không phân biệt được các hệ thống. |
 | **Giao thức chạy** | Mỗi hệ thống LLM: `N0 ×1`, `N1 ×3`, `N2 ×1` = 180 lượt trên dev; hệ thống không dùng LLM: 108 lượt. Tập `test` chỉ chạy **một lần** sau khi chốt cấu hình. |
@@ -183,7 +183,7 @@ flowchart LR
 ### 4.2 Kết quả lịch sử trên `dev` v5 (mốc `ef41694`, RCA %)
 
 Bảng dưới ghi nhận cấu hình trước khi siết kiểm chứng và cập nhật evaluator.
-Cần đo lại A2 phiên bản `react-verified-v1` trên dev v5 và chấm bằng evaluator v3
+Cần đo lại A2 phiên bản `react-verified-v2` trên dev v5 và chấm bằng evaluator v3
 trước khi công bố kết quả mới. Không dùng số liệu A2 lịch sử thay cho phiên bản này.
 
 | Hệ thống | N0 | N1 (TB ± SD, 3 runs) | N2 | Trạng thái |
@@ -197,6 +197,11 @@ trước khi công bố kết quả mới. Không dùng số liệu A2 lịch s�
 | `B1-log` | 69,44 | 65,74 ± 1,60 | 13,89 | ✅ 101/180, chỉ 300 dòng log (6 lượt đọc) |
 
 Tinh chỉnh A2 (25/12/2026): bản trước sai 3 ca (đúng thiết bị nhưng nhầm loại lỗi) và có 16 lượt trích dẫn evidence ID không hợp lệ. Đã thêm hướng dẫn chọn loại lỗi theo cơ chế và bộ kiểm tra câu trả lời trong `agent/graph.py` (evidence ID phải đã xuất hiện trong kết quả tool; `link_down_remote` chỉ ở sw1, `link_down_local` chỉ ở router). Bộ kiểm tra trả lại 14 lần trong 180 lượt và A2 đều tự sửa được. Prompt của E1 không đổi.
+
+Đợt kiểm tra [A2 và thời gian log trên dev v5](docs/verified_v2_dev.md) chỉ dùng
+Replay, mô hình giả lập và dự đoán đã lưu. Phiên bản A2 hiện hành vẫn cần đo bằng LLM thực.
+Dự trù khoảng 11,16 triệu token cho 180 lượt dev nếu trung bình 62.000 token/lượt.
+Ước tính dựa trên năm ca N2 khó của phiên bản trước nên chưa đại diện cho cả tập.
 
 ### 4.3 Việc còn lại
 

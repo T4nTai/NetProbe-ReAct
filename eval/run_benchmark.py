@@ -170,9 +170,13 @@ def run_benchmark(
                         or (old.split, old.system, old.noise_level, old.run_id)
                         != (split, system.name, noise, run_id)
                     ):
-                        raise ValueError(f"Different A2 run in {run_dir}. Use a fresh --out.")
+                        raise ValueError(
+                            f"Different {system.name} run in {run_dir}. Use a fresh --out."
+                        )
                 elif any(run_dir.glob("*.json")):
-                    raise ValueError(f"Unversioned A2 predictions in {run_dir}. Use a fresh --out.")
+                    raise ValueError(
+                        f"Unversioned {system.name} predictions in {run_dir}. Use a fresh --out."
+                    )
             _write_atomic(
                 run_dir / RUN_MANIFEST_FILENAME, manifest.model_dump_json(indent=2) + "\n"
             )

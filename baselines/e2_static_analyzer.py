@@ -298,19 +298,12 @@ class _Scan:
             status="no_fault",
             fault_type="no_fault",
             evidence=healthy,
-            recommended_actions=[
-                {
-                    "action": "No design violation found. Continue monitoring reachability.",
-                    "target_node": "none",
-                    "risk_level": "low",
-                    "requires_approval": False,
-                }
-            ],
         )
 
 
 class StaticAnalyzer(DiagnosisSystem):
     name = "E2"
+    agent_version = "static-review-v2"
 
     def diagnose(self, ctx: IncidentContext) -> SystemOutput:
         try:
@@ -319,16 +312,6 @@ class StaticAnalyzer(DiagnosisSystem):
         except (_Inconclusive, ValidationError, KeyError) as exc:
             reason = str(exc) if isinstance(exc, _Inconclusive) else "Incomplete snapshot."
             return SystemOutput(
-                Diagnosis(
-                    status="escalate",
-                    fault_type="no_fault",
-                    recommended_actions=[
-                        {
-                            "action": f"{reason} Verify telemetry and request operator review.",
-                            "target_node": "none",
-                            "risk_level": "low",
-                            "requires_approval": False,
-                        }
-                    ],
-                )
+                Diagnosis(status="escalate", fault_type="no_fault"),
+                metadata={"review_reason": reason},
             )

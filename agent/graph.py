@@ -49,6 +49,7 @@ from agent.prompts import (
     build_user_prompt,
 )
 from baselines.base import DiagnosisSystem, IncidentContext, SystemOutput
+from baselines.observations import alert_timing, parse_timestamp, public_observation
 from datagen.alert_gen import diagnostic_alert
 from tools.backend_base import BASELINE_TOPOLOGY, VALID_ROUTERS, extract_evidence_ids
 from tools.network_tools import as_langchain_tools
@@ -56,58 +57,6 @@ from tools.schemas import Diagnosis, is_valid_evidence_id
 
 TRANSCRIPT_TEXT_LIMIT = 800
 PORTS = {link[end] for link in BASELINE_TOPOLOGY["links"] for end in ("a", "b")}
-_PRIVATE = frozenset(
-    {
-        "incident_id",
-        "timestamp",
-        "collected_at",
-        "window_start",
-        "window_end",
-        "mode",
-        "topology_file_exists",
-        "noise_seed",
-        "real_log_count",
-        "scenario_key",
-        "raw",
-        "rx_packets",
-        "tx_packets",
-        "msg_rcvd",
-        "msg_sent",
-        "peer_uptime",
-        "ground_truth",
-        "root_cause_node",
-        "root_cause_interface",
-        "label",
-        "labels",
-        "metadata",
-        "fault_type",
-        "noise_level",
-        "noise_generator_version",
-        "alert_generator_version",
-        "fault_params",
-        "remediation_rubric",
-        "labels_index",
-        "source_path",
-        "path_on_disk",
-    }
-)
-
-
-def public_observation(value: Any) -> Any:
-    """Expose network observations without capture metadata, raw dumps or backend errors."""
-    if isinstance(value, list):
-        return [public_observation(item) for item in value]
-    if not isinstance(value, dict):
-        return value
-    if "error" in value:
-        if value.get("budget_exhausted"):
-            return {"error": "Tool budget exhausted. Submit now."}
-        message = str(value["error"])
-        for prefix in ("Invalid arguments", "Unknown tool"):
-            if message.startswith(prefix):
-                return {"error": prefix + ". Check the tool schema."}
-        return {"error": "Check failed. Verify arguments or try another tool."}
-    return {k: public_observation(v) for k, v in value.items() if k not in _PRIVATE}
 
 
 def invalid_citations(args: dict[str, Any], observed: set[str]) -> list[str]:
@@ -183,7 +132,7 @@ class ReActAgent(DiagnosisSystem):
     """A2: LangGraph ReAct agent over the 10 read-only tools."""
 
     name = "A2"
-    agent_version = "react-verified-v1"
+    agent_version = "react-verified-v2"
 
     def __init__(
         self,
@@ -210,6 +159,7 @@ class ReActAgent(DiagnosisSystem):
 
     def _build_graph(self, ctx: IncidentContext, run: _Run) -> Any:
         session = ctx.session
+        reference = parse_timestamp(alert_timing(ctx).get("timestamp"))
         net_tools = {t.name: t for t in as_langchain_tools(session)}
         model = self.llm.bind_tools([*net_tools.values(), _submit_tool()])
         model_name = getattr(self.llm, "model_name", "") or getattr(self.llm, "model", "")
@@ -272,7 +222,7 @@ class ReActAgent(DiagnosisSystem):
                     payload = json.loads(out.content)
                 else:
                     payload = session.call_raw(call["name"], call["args"])
-                visible = public_observation(payload)
+                visible = public_observation(payload, reference)
                 run.visible.update(extract_evidence_ids(visible) & session.observed_evidence_ids)
                 results.append(
                     ToolMessage(json.dumps(visible, ensure_ascii=False), tool_call_id=call["id"])

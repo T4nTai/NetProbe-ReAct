@@ -420,7 +420,7 @@ Mọi hệ thống (`H0, B0, B1, B1-log, A2, E1, E2`) phải xuất cùng một 
 
 ### Hợp đồng của A2 chính thức
 
-A2 dùng `agent.graph.ReActAgent` với phiên bản `react-verified-v1`. Mỗi incident có
+A2 dùng `agent.graph.ReActAgent` với phiên bản `react-verified-v2`. Mỗi incident có
 một phiên công cụ. A2 lọc metadata thu thập và thông tin nội bộ khỏi cảnh báo và
 kết quả công cụ trước khi gửi cho mô hình. Chỉ các ID xuất hiện trong kết quả đã
 lọc của các lượt trước mới được trích dẫn. Quy tắc áp dụng cả cho `ruled_out`.
@@ -438,3 +438,17 @@ lọc của các lượt trước mới được trích dẫn. Quy tắc áp d�
   `null` hoặc trường vắng mặt nghĩa là chưa có phép đo. `citation_errors` trong
   metadata lưu lượt LLM và các ID bị từ chối. Sau ba lượt nộp sai, A2 chuyển
   tiếp sự cố. Các lỗi API thực sự vẫn đi qua đường báo lỗi của runner.
+
+### Thời gian tương đối trong log
+
+Tệp gốc và công cụ vẫn giữ thời gian tuyệt đối để sắp xếp và truy vết. Khi tạo
+đầu vào cho LLM, A2 và E1 nhận `offset_from_alert_sec` trên mỗi dòng log. B1 và
+B1-log ghi cùng giá trị bằng giây có dấu. Công thức lấy giờ sự kiện trừ giờ
+cảnh báo sau khi quy đổi UTC, làm tròn tới mili giây. Số âm chỉ sự kiện xảy ra
+trước cảnh báo. Nếu thiếu giờ hoặc múi giờ, giá trị là `null` hoặc `unknown`.
+Không dùng thời điểm gieo lỗi làm mốc. Không chuyển timestamp tuyệt đối, ngày
+thu thập hoặc định danh incident sang mô hình.
+
+Với hai lỗi BGP, A2 và B1 cần đối chiếu địa chỉ peer và topology để nêu cổng
+peering cục bộ của thiết bị gây lỗi, kể cả khi TCP/179 bị ACL chặn. Nếu thiếu
+căn cứ, giữ `interface` là `null`.

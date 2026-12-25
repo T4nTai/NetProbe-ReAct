@@ -71,7 +71,7 @@ sau khi chốt hệ thống. So sánh các hệ thống trên cùng phiên bản
 ## A2 chính thức và dữ liệu v5
 
 Hệ thống `A2` chỉ dùng [ReActAgent](agent/graph.py) của Nguyễn Tấn An.
-Phiên bản `react-verified-v1` dùng LangGraph và bộ kiểm chứng bằng chứng, thiết bị,
+Phiên bản `react-verified-v2` dùng LangGraph và bộ kiểm chứng bằng chứng, thiết bị,
 cổng và quyền phê duyệt. Dùng `data/releases/b2_dataset_v5.zip` cho thực nghiệm
 chính thức. Giải nén vào `data/v5/` và truyền `--data data/v5` cho runner.
 Xem [hướng dẫn chấm điểm](docs/tools_and_eval.md) và [kế hoạch](IMPLEMENTATION_PLAN.md).

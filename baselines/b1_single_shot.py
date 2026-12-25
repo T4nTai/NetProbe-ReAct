@@ -33,10 +33,10 @@ from pydantic import ValidationError
 
 from agent.llm import ChatClient, DeepSeekClient, LLMResponse, count_tokens
 from baselines.base import DiagnosisSystem, IncidentContext, SystemOutput
+from baselines.observations import alert_timing, offset_seconds, parse_timestamp, public_observation
 from datagen.alert_gen import diagnostic_alert
 from tools.backend_base import extract_evidence_ids
 from tools.network_tools import ToolSession
-from tools.replay_backend import ReplayBackend
 from tools.schemas import FAULT_TYPES, Diagnosis
 
 DEVICES = ("r1", "r2", "r3", "r4", "r5", "isp", "sw1", "h1", "h2", "h3", "h4")
@@ -85,6 +85,8 @@ configuration or port is wrong, not a neighbour that only shows symptoms.
 - Cite only evidence_id values that appear verbatim in the data. Never invent IDs.
 - candidates: up to 3 nodes, sorted by confidence (0..1, highest first). Node names: \
 r1 r2 r3 r4 r5 isp sw1 h1 h2 h3 h4.
+- Include the local interface when supported by observations. For BGP faults use the local
+  peering port on the root-cause device, including TCP/179 blocks. Use null when unknown.
 - status: "diagnosed" with a real fault_type and at least one candidate; or "no_fault" with \
 fault_type "no_fault" and no candidates; or "escalate" if evidence is contradictory.
 - recommended_actions must be minimal, targeted and require approval. Never propose reboots, \
@@ -92,7 +94,7 @@ flushing all firewall rules, or disabling OSPF/BGP.
 
 Answer with ONE JSON object and nothing else:
 {{"status": "...", "fault_type": "...",
- "candidates": [{{"node": "...", "confidence": 0.9, "reason": "..."}}],
+ "candidates": [{{"node": "...", "interface": null, "confidence": 0.9, "reason": "..."}}],
  "evidence": [{{"evidence_id": "...", "summary": "..."}}],
  "ruled_out": [{{"hypothesis": "...", "reason": "...", "evidence_ids": ["..."]}}],
  "recommended_actions": [{{"action": "...", "target_node": "...", "risk_level": "low", \
@@ -110,13 +112,6 @@ def _compact(data: Any) -> str:
 
 def _strip(data: dict[str, Any], *keys: str) -> dict[str, Any]:
     return {k: v for k, v in data.items() if k not in keys}
-
-
-def _parse_ts(ts: str) -> datetime | None:
-    try:
-        return datetime.fromisoformat(ts.replace("Z", "+00:00"))
-    except (AttributeError, ValueError):
-        return None
 
 
 def _read(session: ToolSession, tool: str, **args: Any) -> dict[str, Any]:
@@ -169,8 +164,8 @@ def collect_logs(session: ToolSession) -> tuple[list[dict[str, Any]], int]:
 
 
 def _log_line(e: dict[str, Any], reference: datetime | None) -> str:
-    ts = _parse_ts(e.get("timestamp", ""))
-    offset = f"{(ts - reference).total_seconds():+.3f}s" if ts and reference else "unknown"
+    seconds = offset_seconds(e.get("timestamp"), reference)
+    offset = f"{seconds:+.3f}s" if seconds is not None else "unknown"
     return (
         f"{e.get('evidence_id')} {offset} {e.get('device')} {e.get('daemon')} "
         f"{e.get('severity')} {e.get('message')}"
@@ -181,12 +176,12 @@ def select_logs(
     entries: list[dict[str, Any]], alert: dict[str, Any], token_budget: int
 ) -> tuple[list[dict[str, Any]], int]:
     """Keep the highest-priority lines that fit the budget; return them in chronological order."""
-    alert_ts = _parse_ts(alert.get("timestamp", ""))
-    start_ts = _parse_ts(alert.get("window_start", ""))
+    alert_ts = parse_timestamp(alert.get("timestamp", ""))
+    start_ts = parse_timestamp(alert.get("window_start", ""))
     anchor = start_ts + (alert_ts - start_ts) / 2 if alert_ts and start_ts else alert_ts
 
     def priority(e: dict[str, Any]) -> tuple[int, float]:
-        ts = _parse_ts(e.get("timestamp", ""))
+        ts = parse_timestamp(e.get("timestamp", ""))
         distance = abs((ts - anchor).total_seconds()) if ts and anchor else 0.0
         return SEVERITY_RANK.get(str(e.get("severity", "")).lower(), len(SEVERITY_RANK)), distance
 
@@ -216,6 +211,8 @@ def _extract_json(text: str) -> Any:
 class SingleShotBaseline(DiagnosisSystem):
     """B1 (fixed telemetry sample + logs) or B1-log (log sample only) in a single LLM call."""
 
+    agent_version = "single-shot-relative-v1"
+
     def __init__(self, logs_only: bool, client: ChatClient | None = None) -> None:
         self.logs_only = logs_only
         self.name = "B1-log" if logs_only else "B1"
@@ -235,20 +232,20 @@ class SingleShotBaseline(DiagnosisSystem):
         self, ctx: IncidentContext
     ) -> tuple[list[dict[str, str]], set[str], dict[str, Any]]:
         session = ctx.session
-        backend = session.backend
         system = build_system_prompt()
         parts: list[str] = []
         observed: set[str] = set()
         if not self.logs_only:
-            parts.append(f"## ALERT\n{_compact(diagnostic_alert(ctx.alert))}")
+            parts.append(f"## ALERT\n{_compact(public_observation(diagnostic_alert(ctx.alert)))}")
             for title, payload in collect_snapshot_sections(session):
+                payload = public_observation(payload)
                 observed |= extract_evidence_ids(payload)
                 parts.append(f"## {title}\n{_compact(payload)}")
 
         # The runner strips capture times from ctx.alert. Read them only for local ranking and
         # relative offsets, never serialize the raw Replay alert.
-        timing = backend.get_alert() if isinstance(backend, ReplayBackend) else ctx.alert
-        reference = _parse_ts(timing.get("timestamp", ""))
+        timing = alert_timing(ctx)
+        reference = parse_timestamp(timing.get("timestamp", ""))
         entries, total = collect_logs(session)
         base_tokens = count_tokens(system) + count_tokens("\n\n".join(parts))
         budget = max(0, self.max_prompt_tokens - base_tokens - PROMPT_MARGIN_TOKENS)

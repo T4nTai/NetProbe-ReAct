@@ -482,6 +482,8 @@ def test_public_dev_observations_for_all_tools(monkeypatch):
             assert meta["stop_reason"] == "submitted" and all(c["ok"] for c in trace)
             inputs = "\n".join(str(m.content) for m in fake.seen[-1])
             assert not forbidden.search(inputs)
+            assert '"offset_from_alert_sec":' in inputs
+            assert '"offset_from_alert_sec": null' not in inputs
             assert len(trace) == 10 and record.runtime_metrics.tool_calls == 10
             assert record.runtime_metrics.observed_evidence_ids
             assert all(e in inputs for e in record.runtime_metrics.observed_evidence_ids)

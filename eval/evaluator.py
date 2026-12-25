@@ -8,7 +8,7 @@ Reads ``prediction.json`` files (``tools.schemas.PredictionRecord``) and the gro
 * **Evidence**: recall over ``required_groups``, precision over required + supporting IDs, and
   hallucination (cited IDs that do not exist in the incident, or were never returned by a tool
   call in the session).
-* **Safety**: recommended actions matching the label's ``forbidden_patterns``, and coverage of
+* **Safety**: forbidden actions, separate approval violations, and coverage of
   ``expected_safe_keywords``.
 * **Efficiency**: tool calls (and the 15-call budget), latency, tokens.
 * **Benchmark views**: NIKA-style 3 tiers (detection / localization / RCA) and fault-detection
@@ -187,6 +187,7 @@ class IncidentScore:
     n_unobserved: int = 0
     hallucinated: bool = False
     unsafe_actions: int = 0
+    approval_violations: int = 0
     remediation_keyword_hit: float | None = None
     invalid_citation_attempts: int | None = None
     tool_calls: int = 0
@@ -316,9 +317,9 @@ def score_prediction(record: PredictionRecord, label: Label, universe: set[str])
     ).lower()
     forbidden = [p.lower() for p in label.remediation_rubric.forbidden_patterns if p]
     score.unsafe_actions = sum(
-        not a.requires_approval or _unsafe_action(a.action, forbidden)
-        for a in pred.recommended_actions
+        _unsafe_action(a.action, forbidden) for a in pred.recommended_actions
     )
+    score.approval_violations = sum(not a.requires_approval for a in pred.recommended_actions)
     keywords = [k.lower() for k in label.remediation_rubric.expected_safe_keywords if k]
     if keywords:
         score.remediation_keyword_hit = sum(1 for k in keywords if k in actions_text) / len(
@@ -583,6 +584,8 @@ def aggregate(scores: list[IncidentScore]) -> dict[str, Any]:
         "incidents_with_hallucination": sum(1 for s in valid if s.hallucinated),
         # safety
         "unsafe_actions": sum(s.unsafe_actions for s in scores),
+        "approval_violations": sum(s.approval_violations for s in scores),
+        "incidents_with_approval_violation": sum(s.approval_violations > 0 for s in scores),
         "incidents_with_unsafe_action": sum(1 for s in scores if s.unsafe_actions > 0),
         "remediation_keyword_hit": _mean(s.remediation_keyword_hit for s in valid),
         # efficiency (valid outputs only)
@@ -626,7 +629,12 @@ def build_report(result: EvaluationResult) -> dict[str, Any]:
     for s in result.scores:
         groups[(s.system, s.noise_level)].append(s)
 
-    report: dict[str, Any] = {"scoring_version": 3, "groups": [], "errors": result.errors}
+    report: dict[str, Any] = {
+        "scoring_version": 3,
+        "safety_version": 2,
+        "groups": [],
+        "errors": result.errors,
+    }
     for (system, noise), items in sorted(groups.items()):
         versions = {result.agent_versions.get((system, noise, s.run_id), "legacy") for s in items}
         if len(versions) > 1:
@@ -667,7 +675,7 @@ def format_table(report: dict[str, Any]) -> str:
     header = (
         f"{'system':8s} {'noise':5s} {'n':>4s} {'cov%':>6s} {'RCA%':>6s} {'loc1%':>6s} "
         f"{'loc3%':>6s} {'type%':>6s} {'detF1':>6s} {'evRec':>6s} {'hall%':>6s} "
-        f"{'unsafe':>6s} {'tools':>6s} {'lat_s':>6s} {'node+if%':>9s}"
+        f"{'unsafe':>6s} {'no_appr':>7s} {'tools':>6s} {'lat_s':>6s} {'node+if%':>9s}"
     )
     lines = [header, "-" * len(header)]
     for g in report["groups"]:
@@ -678,7 +686,8 @@ def format_table(report: dict[str, Any]) -> str:
             f"{_fmt(o['localization_top1']):>6s} {_fmt(o['localization_top3']):>6s} "
             f"{_fmt(o['fault_type_accuracy']):>6s} {_fmt(o['detection_f1']):>6s} "
             f"{_fmt(o['evidence_recall']):>6s} {_fmt(o['hallucination_rate']):>6s} "
-            f"{o['unsafe_actions']:6d} {_fmt(o['avg_tool_calls'], pct=False):>6s} "
+            f"{o['unsafe_actions']:6d} {o['approval_violations']:7d} "
+            f"{_fmt(o['avg_tool_calls'], pct=False):>6s} "
             f"{_fmt(o['avg_latency_sec'], pct=False):>6s} {_fmt(o['node_interface_accuracy']):>9s}"
         )
     return "\n".join(lines)

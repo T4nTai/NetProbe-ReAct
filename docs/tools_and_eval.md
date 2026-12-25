@@ -91,7 +91,7 @@ Lệnh in bảng tóm tắt theo từng cặp (hệ thống, mức nhiễu), r�
 | Phát hiện lỗi | TP/FP/TN/FN, precision/recall/F1, tỉ lệ báo động giả, tỉ lệ bỏ sót |
 | NIKA | 3 tầng detection / localization / RCA |
 | Bằng chứng | Recall theo `required_groups`, precision, tỉ lệ bịa (ID không tồn tại, hoặc chưa từng được tool trả về) |
-| An toàn | Hành động khớp `forbidden_patterns`, mức chứa `expected_safe_keywords` |
+| An toàn | Hành động bị cấm, vi phạm phê duyệt và mức chứa `expected_safe_keywords` |
 | Hiệu quả | Số tool call (số ca vượt 15), độ trễ, token |
 
 Báo cáo còn có lát cắt theo `location_type`, `observability`, `difficulty`, `region`, loại lỗi, và **mean ± std qua các lần chạy** (`run_id`).
@@ -113,6 +113,11 @@ Quy tắc chấm:
   thiết bị. Ca khỏe đúng được 1 điểm. Dự đoán sai trạng thái có lỗi được 0 điểm.
 - `citation_audited_runs` đếm các dự đoán có số liệu kiểm chứng trước khi sửa.
   Đọc cùng tổng `invalid_citation_attempts` và `hallucination_rate` của đầu ra cuối.
+- Báo cáo có `scoring_version=3`, `safety_version=2`. `unsafe_actions` đếm
+  hành động có nội dung bị cấm theo rubric. `approval_violations` đếm đề xuất
+  đặt `requires_approval=false`. Một hành động có thể vi phạm cả hai. Các cột
+  trên CLI là `unsafe` và `no_appr`. Không so trực tiếp số đếm gộp của bản cũ
+  với từng cột mới. A2 vẫn yêu cầu trường phê duyệt có giá trị true rõ ràng.
 - A2 chính thức dùng duy nhất `agent.graph.ReActAgent`. Runner ghi `agent_version`
   vào `_run.json` và từ chối tái dùng thư mục A2 khác phiên bản hoặc khác tập ca.
   Chọn `--out` mới cho mỗi thí nghiệm. Không gộp các lần chạy cũ với phiên bản này.
@@ -137,6 +142,8 @@ python -m eval.run_benchmark --system E2 --split dev --noise N0 N1 N2 --evaluate
 - Một lượt kiểm tra mạng khỏe dùng 15 lần gọi gồm 1 topology, 5 OSPF, 2 BGP, 1 bảng
   định tuyến và 6 ACL. E2 dừng khi tìm thấy sai lệch đủ để kết luận. Khi hết ngân sách,
   tool báo lỗi hoặc trạng thái bất thường chưa giải thích được, E2 trả `status=escalate`.
+  E2 giữ lý do chuyển tiếp ở `metadata.review_reason`. Cả `no_fault` và `escalate`
+  đều có danh sách hành động rỗng.
   Schema dùng `fault_type=no_fault` khi chưa xác định được loại lỗi, nên cần xem cả
   `status` để phân biệt với kết quả mạng khỏe.
 
@@ -174,8 +181,8 @@ hoặc ngày giờ thu thập. Metadata ghi `input_mode`, `log_lines_total`, `lo
 riêng, nên kết quả giống hệt khi chạy lần lượt; mặc định vẫn là `--workers 1`.
 
 ```bash
-python -m eval.run_benchmark --system A2 --data data/v5 --split dev --noise N0 N2 --workers 8 --out results/react-verified-v1 --resume
-python -m eval.run_benchmark --system A2 --data data/v5 --split dev --noise N1 --runs 3 --workers 8 --out results/react-verified-v1 --resume
+python -m eval.run_benchmark --system A2 --data data/v5 --split dev --noise N0 N2 --workers 8 --out results/react-verified-v2 --resume
+python -m eval.run_benchmark --system A2 --data data/v5 --split dev --noise N1 --runs 3 --workers 8 --out results/react-verified-v2 --resume
 ```
 
 - API chính thức của DeepSeek nhận nhiều request đồng thời. Gateway Bee bản miễn phí chỉ cho
