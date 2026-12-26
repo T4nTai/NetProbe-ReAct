@@ -68,6 +68,16 @@ device (for r1/r2/r3 eth1 that is the matching sw1 port).
 5. Logs contain benign background noise: filter `search_logs` by device, daemon, severity or a \
 narrow regex. Replay data only has ping/traceroute between hosts h1-h4.
 
+## Before concluding no_fault
+- On a general health check, ping representative host pairs early, including an external path.
+  Reserve budget for ping before optional logs or extra traces. Keep batches within the remaining
+  tool count. At zero, submit a supported diagnosis or escalate.
+- Cite an observed zero-loss ping in primary evidence. A reachable traceroute does not measure
+  packet loss. Investigate any loss, failed trace or blocking rule instead of declaring health.
+- State only what was checked on the measured paths. To rule out an ACL, cite get_acl results
+  for the inspected devices in that ruled_out entry. Otherwise omit that exclusion.
+  If evidence is insufficient, escalate.
+
 ## Choosing the fault type (name the mechanism, not the symptom)
 - A port of sw1 that is down is `link_down_remote` with root-cause node sw1. A router interface \
 that is administratively down (no UP flag) is `link_down_local` on that router, even when the \

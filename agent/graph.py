@@ -41,6 +41,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from pydantic import ValidationError
 
+from agent.health import HealthChecks
 from agent.llm import LLMConfig, as_fatal_error, make_chat_model
 from agent.prompts import (
     FINAL_TOOL,
@@ -100,6 +101,7 @@ class AgentState(TypedDict):
 class _Run:
     """Mutable bookkeeping for one incident."""
 
+    health: HealthChecks = field(default_factory=HealthChecks)
     diagnosis: Diagnosis | None = None
     llm_turns: int = 0
     nudges: int = 0
@@ -132,7 +134,7 @@ class ReActAgent(DiagnosisSystem):
     """A2: LangGraph ReAct agent over the 10 read-only tools."""
 
     name = "A2"
-    agent_version = "react-verified-v2"
+    agent_version = "react-verified-v3"
 
     def __init__(
         self,
@@ -213,7 +215,16 @@ class ReActAgent(DiagnosisSystem):
                             for c in [*calls, *malformed]
                         ]
                     }
-                return {"messages": [self._handle_submit(submissions[0], run, invalid)]}
+                answer = self._handle_submit(submissions[0], run, invalid)
+                if (
+                    run.diagnosis is None
+                    and session.budget_exhausted
+                    and submissions[0]["args"].get("status") == "no_fault"
+                    and not run.health.conflicts
+                    and not run.health.clean_pings
+                ):
+                    run.stop_reason = "no ping evidence and tool budget exhausted"
+                return {"messages": [answer]}
 
             results: list[ToolMessage] = []
             for call in calls:
@@ -223,7 +234,9 @@ class ReActAgent(DiagnosisSystem):
                 else:
                     payload = session.call_raw(call["name"], call["args"])
                 visible = public_observation(payload, reference)
-                run.visible.update(extract_evidence_ids(visible) & session.observed_evidence_ids)
+                ids = extract_evidence_ids(visible) & session.observed_evidence_ids
+                run.visible.update(ids)
+                run.health.observe(call["name"], visible, ids)
                 results.append(
                     ToolMessage(json.dumps(visible, ensure_ascii=False), tool_call_id=call["id"])
                 )
@@ -254,6 +267,8 @@ class ReActAgent(DiagnosisSystem):
         def after_act(state: AgentState) -> str:
             if run.diagnosis is not None:
                 run.stop_reason = "submitted"
+                return END
+            if run.stop_reason:
                 return END
             if run.invalid_submits >= self.max_submit_attempts:
                 run.stop_reason = "too many invalid diagnoses"
@@ -294,8 +309,13 @@ class ReActAgent(DiagnosisSystem):
             problems.append(f"Invalid or unseen evidence IDs: {invalid}. Use exact observed IDs.")
         if diagnosis.status != "escalate" and not diagnosis.evidence:
             problems.append("Gather and cite primary evidence or escalate.")
-        if diagnosis.status == "no_fault" and diagnosis.candidates:
-            problems.append("A healthy network has no candidates.")
+        if diagnosis.status == "no_fault":
+            if diagnosis.candidates:
+                problems.append("A healthy network has no candidates.")
+            health_issues = run.health.problems(diagnosis)
+            if health_issues:
+                run.health.rejections += 1
+                problems.extend(health_issues)
         if len(diagnosis.candidates) > 3:
             problems.append("Submit at most three candidates.")
         for candidate in diagnosis.candidates:
@@ -344,6 +364,9 @@ class ReActAgent(DiagnosisSystem):
             "invalid_citation_attempts": len(run.citation_errors),
             "citation_errors": run.citation_errors,
             "tool_calls": ctx.session.tool_calls,
+            "refused_calls": ctx.session.refused_calls,
+            "no_fault_rejections": run.health.rejections,
+            "zero_loss_ping_ids": sorted(run.health.clean_pings),
             "transcript": run.transcript,
         }
         if run.diagnosis is None:

@@ -420,7 +420,7 @@ Mọi hệ thống (`H0, B0, B1, B1-log, A2, E1, E2`) phải xuất cùng một 
 
 ### Hợp đồng của A2 chính thức
 
-A2 dùng `agent.graph.ReActAgent` với phiên bản `react-verified-v2`. Mỗi incident có
+A2 dùng `agent.graph.ReActAgent` với phiên bản `react-verified-v3`. Mỗi incident có
 một phiên công cụ. A2 lọc metadata thu thập và thông tin nội bộ khỏi cảnh báo và
 kết quả công cụ trước khi gửi cho mô hình. Chỉ các ID xuất hiện trong kết quả đã
 lọc của các lượt trước mới được trích dẫn. Quy tắc áp dụng cả cho `ruled_out`.
@@ -430,6 +430,18 @@ lọc của các lượt trước mới được trích dẫn. Quy tắc áp d�
 - `diagnosed` và `no_fault` đều cần ít nhất một bằng chứng chính. A2 trả danh sách
   ứng viên rỗng khi mạng khỏe. Mỗi đề xuất xử lý phải có `requires_approval: true`
   ở dạng boolean. A2 không tự thực thi thay đổi.
+- Với `no_fault`, A2 phải trích dẫn trong bằng chứng chính ít nhất một phép ping
+  thực hiện thành công trong phiên, đã gửi gói, nhận đủ và mất 0%. Traceroute chỉ
+  kiểm tra đường đi. Hết ngân sách mà vẫn thiếu ping khi nộp kết luận khỏe thì A2
+  chuyển sự cố cho người vận hành. Mỗi yêu cầu thực thi vẫn dùng ngân sách chung.
+- Nếu đã thấy ping mất gói hoặc số đếm không khớp, traceroute không tới đích hoặc
+  chính sách hay luật DROP/REJECT, A2 phải điều tra tiếp hoặc chuyển sự cố.
+  Trong `ruled_out`, các mục đề cập ACL, firewall, iptables hoặc packet filter phải
+  dẫn ID từ `get_acl` của phiên. Việc kiểm tra ID chưa xác nhận được mọi diễn giải
+  bằng ngôn ngữ tự nhiên. Chỉ kết luận trong phạm vi thiết bị và đường đã kiểm tra.
+- Metadata ghi `zero_loss_ping_ids`, số lần bác kết luận khỏe do thiếu hoặc mâu thuẫn
+  bằng chứng (`no_fault_rejections`) và số yêu cầu bị từ chối sau khi hết lượt
+  (`refused_calls`). Các trường này không thay đổi cách tính điểm của evaluator.
 - Ứng viên có thể khai báo `interface` theo tên cổng cục bộ trong topology, ví dụ
   `eth2` trên `sw1`. Dùng `null` nếu chưa biết hoặc lỗi không gắn với cổng.
   Dự đoán lịch sử thiếu trường này vẫn đọc được.

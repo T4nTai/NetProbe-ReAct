@@ -181,8 +181,8 @@ hoặc ngày giờ thu thập. Metadata ghi `input_mode`, `log_lines_total`, `lo
 riêng, nên kết quả giống hệt khi chạy lần lượt; mặc định vẫn là `--workers 1`.
 
 ```bash
-python -m eval.run_benchmark --system A2 --data data/v5 --split dev --noise N0 N2 --workers 8 --out results/react-verified-v2 --resume
-python -m eval.run_benchmark --system A2 --data data/v5 --split dev --noise N1 --runs 3 --workers 8 --out results/react-verified-v2 --resume
+python -m eval.run_benchmark --system A2 --data data/v5 --split dev --noise N0 N2 --workers 8 --out results/react-verified-v3 --resume
+python -m eval.run_benchmark --system A2 --data data/v5 --split dev --noise N1 --runs 3 --workers 8 --out results/react-verified-v3 --resume
 ```
 
 - API chính thức của DeepSeek nhận nhiều request đồng thời. Gateway Bee bản miễn phí chỉ cho
