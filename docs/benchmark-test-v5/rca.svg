@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="984" height="596" viewBox="0 0 984 596" role="img" aria-labelledby="title desc">
+<title id="title">Độ chính xác RCA trên test v5 (%)</title>
+<desc id="desc">Bảy hệ thống ở ba mức nhiễu trên cùng 81 ca. Cột cuối là trung bình cộng ba mức.</desc>
+<rect width="984" height="596" fill="#fff"/>
+<g font-family="Arial, DejaVu Sans, sans-serif" fill="#16293b">
+<text x="32" y="44" text-anchor="start" font-size="29" font-weight="700" fill="#16293b">Độ chính xác RCA trên test v5 (%)</text>
+<text x="32" y="75" text-anchor="start" font-size="18" font-weight="400" fill="#4b6071">81 ca  ·  Cùng tập sự cố ở cả ba mức nhiễu</text>
+<text x="32" y="123" text-anchor="start" font-size="19" font-weight="700" fill="#16293b">Hệ thống</text>
+<text x="268" y="123" text-anchor="middle" font-size="19" font-weight="700" fill="#16293b">N0</text>
+<text x="462" y="123" text-anchor="middle" font-size="19" font-weight="700" fill="#16293b">N1</text>
+<text x="656" y="123" text-anchor="middle" font-size="19" font-weight="700" fill="#16293b">N2</text>
+<text x="850" y="123" text-anchor="middle" font-size="19" font-weight="700" fill="#16293b">Trung bình</text>
+<text x="32" y="170" text-anchor="start" font-size="21" font-weight="700" fill="#16293b">H0</text>
+<rect x="177" y="138" rx="4" width="182" height="49" fill="#bed3d7"/>
+<text x="268" y="170" text-anchor="middle" font-size="22" font-weight="400" fill="#0c2638">40,74</text>
+<rect x="371" y="138" rx="4" width="182" height="49" fill="#c8dbdd"/>
+<text x="462" y="170" text-anchor="middle" font-size="22" font-weight="400" fill="#0c2638">35,80</text>
+<rect x="565" y="138" rx="4" width="182" height="49" fill="#b9d0d3"/>
+<text x="656" y="170" text-anchor="middle" font-size="22" font-weight="400" fill="#0c2638">43,21</text>
+<rect x="759" y="138" rx="4" width="182" height="49" fill="#c0d5d8"/>
+<text x="850" y="170" text-anchor="middle" font-size="22" font-weight="700" fill="#0c2638">39,92</text>
+<text x="32" y="225" text-anchor="start" font-size="21" font-weight="700" fill="#16293b">B0</text>
+<rect x="177" y="193" rx="4" width="182" height="49" fill="#084c60"/>
+<text x="268" y="225" text-anchor="middle" font-size="22" font-weight="400" fill="#ffffff">100,00</text>
+<rect x="371" y="193" rx="4" width="182" height="49" fill="#084c60"/>
+<text x="462" y="225" text-anchor="middle" font-size="22" font-weight="400" fill="#ffffff">100,00</text>
+<rect x="565" y="193" rx="4" width="182" height="49" fill="#084c60"/>
+<text x="656" y="225" text-anchor="middle" font-size="22" font-weight="400" fill="#ffffff">100,00</text>
+<rect x="759" y="193" rx="4" width="182" height="49" fill="#084c60"/>
+<text x="850" y="225" text-anchor="middle" font-size="22" font-weight="700" fill="#ffffff">100,00</text>
+<text x="32" y="280" text-anchor="start" font-size="21" font-weight="700" fill="#16293b">E2</text>
+<rect x="177" y="248" rx="4" width="182" height="49" fill="#084c60"/>
+<text x="268" y="280" text-anchor="middle" font-size="22" font-weight="400" fill="#ffffff">100,00</text>
+<rect x="371" y="248" rx="4" width="182" height="49" fill="#084c60"/>
+<text x="462" y="280" text-anchor="middle" font-size="22" font-weight="400" fill="#ffffff">100,00</text>
+<rect x="565" y="248" rx="4" width="182" height="49" fill="#084c60"/>
+<text x="656" y="280" text-anchor="middle" font-size="22" font-weight="400" fill="#ffffff">100,00</text>
+<rect x="759" y="248" rx="4" width="182" height="49" fill="#084c60"/>
+<text x="850" y="280" text-anchor="middle" font-size="22" font-weight="700" fill="#ffffff">100,00</text>
+<text x="32" y="335" text-anchor="start" font-size="21" font-weight="700" fill="#16293b">B1-log</text>
+<rect x="177" y="303" rx="4" width="182" height="49" fill="#99b7be"/>
+<text x="268" y="335" text-anchor="middle" font-size="22" font-weight="400" fill="#0c2638">56,79</text>
+<rect x="371" y="303" rx="4" width="182" height="49" fill="#a8c3c8"/>
+<text x="462" y="335" text-anchor="middle" font-size="22" font-weight="400" fill="#0c2638">50,62</text>
+<rect x="565" y="303" rx="4" width="182" height="49" fill="#e1eded"/>
+<text x="656" y="335" text-anchor="middle" font-size="22" font-weight="400" fill="#0c2638">19,75</text>
+<rect x="759" y="303" rx="4" width="182" height="49" fill="#bbd1d5"/>
+<text x="850" y="335" text-anchor="middle" font-size="22" font-weight="700" fill="#0c2638">42,39</text>
+<text x="32" y="390" text-anchor="start" font-size="21" font-weight="700" fill="#16293b">B1</text>
+<rect x="177" y="358" rx="4" width="182" height="49" fill="#66929d"/>
+<text x="268" y="390" text-anchor="middle" font-size="22" font-weight="400" fill="#0c2638">74,07</text>
+<rect x="371" y="358" rx="4" width="182" height="49" fill="#6d97a2"/>
+<text x="462" y="390" text-anchor="middle" font-size="22" font-weight="400" fill="#0c2638">72,02</text>
+<rect x="565" y="358" rx="4" width="182" height="49" fill="#95b5bc"/>
+<text x="656" y="390" text-anchor="middle" font-size="22" font-weight="400" fill="#0c2638">58,02</text>
+<rect x="759" y="358" rx="4" width="182" height="49" fill="#79a0aa"/>
+<text x="850" y="390" text-anchor="middle" font-size="22" font-weight="700" fill="#0c2638">68,04</text>
+<text x="32" y="445" text-anchor="start" font-size="21" font-weight="700" fill="#16293b">E1</text>
+<rect x="177" y="413" rx="4" width="182" height="49" fill="#0d5063"/>
+<text x="268" y="445" text-anchor="middle" font-size="22" font-weight="400" fill="#ffffff">98,77</text>
+<rect x="371" y="413" rx="4" width="182" height="49" fill="#084c60"/>
+<text x="462" y="445" text-anchor="middle" font-size="22" font-weight="400" fill="#ffffff">100,00</text>
+<rect x="565" y="413" rx="4" width="182" height="49" fill="#084c60"/>
+<text x="656" y="445" text-anchor="middle" font-size="22" font-weight="400" fill="#ffffff">100,00</text>
+<rect x="759" y="413" rx="4" width="182" height="49" fill="#0a4d61"/>
+<text x="850" y="445" text-anchor="middle" font-size="22" font-weight="700" fill="#ffffff">99,59</text>
+<text x="32" y="500" text-anchor="start" font-size="21" font-weight="700" fill="#16293b">A2</text>
+<rect x="177" y="468" rx="4" width="182" height="49" fill="#0d5063"/>
+<text x="268" y="500" text-anchor="middle" font-size="22" font-weight="400" fill="#ffffff">98,77</text>
+<rect x="371" y="468" rx="4" width="182" height="49" fill="#0d5063"/>
+<text x="462" y="500" text-anchor="middle" font-size="22" font-weight="400" fill="#ffffff">98,77</text>
+<rect x="565" y="468" rx="4" width="182" height="49" fill="#17576a"/>
+<text x="656" y="500" text-anchor="middle" font-size="22" font-weight="400" fill="#ffffff">96,30</text>
+<rect x="759" y="468" rx="4" width="182" height="49" fill="#105265"/>
+<text x="850" y="500" text-anchor="middle" font-size="22" font-weight="700" fill="#ffffff">97,94</text>
+<text x="32" y="554" text-anchor="start" font-size="17" font-weight="400" fill="#4b6071">Trung bình = (N0 + N1 + N2) / 3. Màu đậm hơn biểu thị tỷ lệ đúng cao hơn.</text>
+<text x="32" y="580" text-anchor="start" font-size="17" font-weight="400" fill="#4b6071">B1-log, B1, E1 và A2 chạy N1 ba lần. Các hệ thống còn lại chạy mỗi mức một lần.</text>
+</g></svg>

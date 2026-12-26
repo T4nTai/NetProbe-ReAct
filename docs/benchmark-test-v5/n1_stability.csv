@@ -1,0 +1,5 @@
+system,correct_run1,correct_run2,correct_run3,rca_mean,rca_sd_sample,same_status_type_node,correct_all_three
+B1-log,41,41,41,0.50617284,0.0,77,40
+B1,58,57,60,0.720164609,0.018858336,76,57
+E1,81,81,81,1.0,0.0,81,81
+A2,79,81,80,0.987654321,0.012345679,79,79
